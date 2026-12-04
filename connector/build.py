@@ -78,10 +78,17 @@ def assemble(args, app):
     macos.mkdir()
     with tempfile.TemporaryDirectory() as scratch:
         slices = []
+        sdk = subprocess.check_output(['/usr/bin/xcrun', '--show-sdk-path'], text=True).strip()
+        native = ROOT / 'native'
         for arch in ('arm64', 'x86_64'):
             path = Path(scratch) / arch
+            target = f'{arch}-apple-macos14.0'
+            layout = path.with_suffix('.o')
+            run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-O2', '-isysroot', sdk, '-target', target,
+                '-c', native / 'ReminderLayout.m', '-o', layout)
             run('/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-O', '-target',
-                f'{arch}-apple-macos14.0', ROOT / 'native/Setup.swift', ROOT / 'native/Store.swift', '-o', path)
+                target, '-import-objc-header', native / 'ReminderLayout.h',
+                native / 'Setup.swift', native / 'Store.swift', layout, '-o', path)
             slices.append(path)
         run('/usr/bin/lipo', '-create', *slices, '-output', macos / 'RemindersConnector')
     run('/usr/bin/codesign', '--force', '--sign', args.sign, app)

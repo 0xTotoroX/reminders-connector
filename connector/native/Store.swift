@@ -28,7 +28,10 @@ private final class ReminderStore {
         store.reset()
         switch operation {
         case "snapshot":
-            return try await snapshot(request["calendarID"] as? String)
+            return try await snapshot(
+                request["calendarID"] as? String,
+                includeLayout: request["includeLayout"] as? Bool == true
+            )
         case "calendars":
             return ["calendars": calendars().map(calendarInfo)]
         case "write":
@@ -88,7 +91,7 @@ private final class ReminderStore {
             }, uniquingKeysWith: { first, _ in first })
     }
 
-    private func snapshot(_ id: String?) async throws -> [String: Any] {
+    private func snapshot(_ id: String?, includeLayout: Bool) async throws -> [String: Any] {
         let observed = scope(calendars(), id)
         let selected = try id.map { [try calendar($0)] }
         let items = try await fetch(selected)
@@ -99,7 +102,13 @@ private final class ReminderStore {
                 return observed[calendar.calendarIdentifier] == calendar.allowsContentModifications
             })
         else { throw StoreError(code: 503, message: "读取期间列表或权限已变化，请重新读取") }
-        return ["calendars": refreshed.map(calendarInfo), "reminders": items.map(record)]
+        var result: [String: Any] = ["calendars": refreshed.map(calendarInfo), "reminders": items.map(record)]
+        if includeLayout, let data = VolairReadReminderLayout(),
+            let layout = try? JSONSerialization.jsonObject(with: data)
+        {
+            result["layout"] = layout
+        }
+        return result
     }
 
     private func record(_ item: EKReminder) -> [String: Any] {

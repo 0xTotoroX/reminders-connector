@@ -22,6 +22,7 @@ class MemoryStore:
         self.items = {}
         self.writes = 0
         self.fail_after_create = False
+        self.layout = None
         self.calendars = [
             {'id': LIST, 'title': 'Test', 'source': 'icloud', 'sourceTitle': 'iCloud', 'writable': True},
             {'id': READ_ONLY, 'title': 'Shared', 'source': 'icloud', 'sourceTitle': 'iCloud', 'writable': False},
@@ -37,9 +38,12 @@ class MemoryStore:
             return {'calendars': self.calendars}
         if op == 'snapshot':
             selected = payload.get('calendarID')
-            return {'calendars': self.calendars, 'reminders': [
+            result = {'calendars': self.calendars, 'reminders': [
                 deepcopy(row) for row in self.items.values() if not selected or row['calendarId'] == selected
             ]}
+            if payload.get('includeLayout') and self.layout:
+                result['layout'] = self.layout
+            return result
         item_id = payload.get('id')
         if item_id:
             item = self.items[item_id]
@@ -153,6 +157,33 @@ class ConnectorTests(unittest.TestCase):
         self.native.authorized = False
         self.assertEqual(self.request('tree')[0], 403)
         self.assertEqual(len(self.native.items), 0)
+
+    def test_tree_uses_live_order_and_does_not_claim_cached_membership_is_current(self):
+        first = self.request('items', {'title': 'First created', 'list_id': LIST})[1]['id']
+        second = self.request('items', {'title': 'Second created', 'list_id': LIST})[1]['id']
+        third = self.request('items', {'title': 'Unranked', 'list_id': LIST})[1]['id']
+        self.native.layout = {'accounts': [{
+            'name': 'iCloud',
+            'groups': [{'id': 'p', 'name': 'Project'}],
+            'lists': [{
+                'id': LIST.lower(), 'name': 'Live name', 'parent_group_id': 'p',
+                'sections': [{'id': 's', 'name': 'Current section'}],
+                'item_order': ['no-longer-in-list', second.lower(), first.lower()],
+            }],
+        }]}
+        self.server.hierarchy.read = lambda: {
+            'accounts': Metadata().read()['accounts'],
+            'section_memberships': {second.lower(): 's', first.lower(): 'obsolete-section'},
+            'section_membership_fresh': False,
+        }
+        code, tree = self.request('tree?group=Project')
+        self.assertEqual(code, 200)
+        self.assertFalse(tree['section_membership_fresh'])
+        node = tree['accounts'][0]['lists'][0]
+        self.assertEqual(node['name'], 'Live name')
+        self.assertEqual(node['sections'], [{'id': 's', 'name': 'Current section'}])
+        self.assertEqual([item['id'] for item in node['items']], [second, first, third])
+        self.assertEqual([item['section_id'] for item in node['items']], ['s', None, None])
 
 
 if __name__ == '__main__':
