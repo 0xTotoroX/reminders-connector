@@ -1,0 +1,21 @@
+#!/bin/bash
+# [INPUT] Apple 提醒事项命令行参数与已安装连接器。
+# [OUTPUT] 由共享连接器返回的 JSON 或错误。
+# [POS] 可独立安装到用户 PATH，与项目源码目录无关。
+# [PROTOCOL] 变更时检查 connector/AGENTS.md。
+set -euo pipefail
+service="$HOME/Library/Application Support/RemindersConnector/service"
+engine="$service/Reminders Connector.app/Contents/Resources/engine"
+if [[ -x "$engine/runtime/bin/python3" ]]; then
+    cd "$engine"
+    exec ./runtime/bin/python3 -E -s -B -m connector.cli "$@"
+fi
+# An existing standalone installation can still serve the original CLI while
+# its owner upgrades the connector. Neither path needs the old source tree.
+engine="$service/hub-service"
+if [[ -f "$engine/connector/reminders.py" && -x "$engine/runtime/bin/python3" ]]; then
+    cd "$engine"
+    exec ./runtime/bin/python3 -E -s -B -m connector.reminders "$@"
+fi
+printf '%s\n' '请先安装并打开 Volair 的提醒事项连接器。' >&2
+exit 1

@@ -1,0 +1,113 @@
+"""[INPUT] Pinned standalone Python archive or audited local runtime, optional signed hierarchy helper.
+[OUTPUT] Signed, independent macOS Reminders Connector ZIP with no user data.
+[POS] Distribution build entry, independent of Volair and the old Hub.
+[PROTOCOL] Keep connector/AGENTS.md in sync.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+
+from .server import CONNECTOR_BUILD
+
+ROOT = Path(__file__).resolve().parent
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def assets(engine, args):
+    destination = engine / 'runtime'
+    if args.runtime:
+        if not (args.runtime / 'bin/python3').is_file():
+            raise ValueError('Python 运行时缺少解释器')
+        shutil.copytree(args.runtime, destination, symlinks=True)
+        licenses = args.runtime.parent / 'licenses'
+        if licenses.is_dir():
+            shutil.copytree(licenses, engine / 'licenses')
+    else:
+        data = args.python_archive
+        if not args.sha256 or hashlib.sha256(data.read_bytes()).hexdigest() != args.sha256.lower():
+            raise ValueError('Python 归档校验值不匹配')
+        with tempfile.TemporaryDirectory() as scratch:
+            run('/usr/bin/tar', '-xf', data, '-C', scratch, 'python/licenses',
+                'python/install/bin/python3.12', 'python/install/lib/libpython3.12.dylib',
+                'python/install/lib/python3.12')
+            extracted = Path(scratch) / 'python'
+            shutil.copytree(extracted / 'licenses', engine / 'licenses/python')
+            (destination / 'bin').mkdir(parents=True)
+            shutil.copy2(extracted / 'install/bin/python3.12', destination / 'bin/python3.12')
+            (destination / 'bin/python3').symlink_to('python3.12')
+            shutil.copytree(extracted / 'install/lib', destination / 'lib', ignore=shutil.ignore_patterns(
+                '__pycache__', '*.pyc', 'test', 'tests', 'site-packages', 'ensurepip', 'idlelib',
+                'tkinter', '_tkinter*', 'config-3.12-darwin'))
+
+
+def assemble(args, app):
+    contents = app / 'Contents'
+    engine = contents / 'Resources/engine'
+    package = engine / 'connector'
+    hierarchy = package / 'hierarchy'
+    hierarchy.mkdir(parents=True)
+    for name in ('__init__', 'backend', 'server', 'installer', 'cli', 'client'):
+        shutil.copy2(ROOT / (name + '.py'), package)
+    for name in ('apple_reminders_edit.py', 'apple_reminders_tree.py', 'RemCTL-LICENSE.txt'):
+        shutil.copy2(ROOT / 'hierarchy' / name, hierarchy)
+    if args.hierarchy_app:
+        run('/usr/bin/codesign', '--verify', '--deep', '--strict', args.hierarchy_app)
+        run('/usr/bin/ditto', args.hierarchy_app, hierarchy / 'Reminders Editor.app')
+    assets(engine, args)
+    run(engine / 'runtime/bin/python3', '-E', '-s', '-B', '-c',
+        'import ssl, sqlite3; from connector import installer, cli', cwd=engine)
+    (engine / 'connector-build.json').write_text(json.dumps({'build': CONNECTOR_BUILD}) + '\n')
+    profile = {
+        'CFBundleIdentifier': 'local.reminders-connector.app',
+        'CFBundleName': 'Reminders Connector', 'CFBundleDisplayName': '提醒事项连接器',
+        'CFBundleExecutable': 'RemindersConnector', 'CFBundlePackageType': 'APPL',
+        'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': '1.0',
+        'LSMinimumSystemVersion': '14.0', 'LSUIElement': True,
+        'NSRemindersFullAccessUsageDescription': '让 Volair 和 Palboo 在本机连接你的 Apple 提醒事项。',
+    }
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(profile))
+    macos = contents / 'MacOS'
+    macos.mkdir()
+    with tempfile.TemporaryDirectory() as scratch:
+        slices = []
+        for arch in ('arm64', 'x86_64'):
+            path = Path(scratch) / arch
+            run('/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-O', '-target',
+                f'{arch}-apple-macos14.0', ROOT / 'native/Setup.swift', ROOT / 'native/Store.swift', '-o', path)
+            slices.append(path)
+        run('/usr/bin/lipo', '-create', *slices, '-output', macos / 'RemindersConnector')
+    run('/usr/bin/codesign', '--force', '--sign', args.sign, app)
+    run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    runtimes = parser.add_mutually_exclusive_group(required=True)
+    runtimes.add_argument('--python-archive', type=Path)
+    runtimes.add_argument('--runtime', type=Path, help='已审核本机 Python 运行时目录，用于开发验收')
+    parser.add_argument('--sha256')
+    parser.add_argument('--hierarchy-app', type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--sign', required=True)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+        app = Path(scratch) / 'Reminders Connector.app'
+        assemble(args, app)
+        archive = Path(scratch) / 'connector.zip'
+        run('/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', app, archive)
+        archive.replace(output)
+    print(output)
+
+
+if __name__ == '__main__':
+    main()
