@@ -1,9 +1,11 @@
-// [INPUT]: 已授权的 ReminderKit store 与只读的 Reminders 分区归属数据。
-// [OUTPUT]: iCloud 分组、列表、分区及当前事项的分区归属。
-// [POS]: Reminders Editor 原生助手的只读操作。
+// [INPUT]: 已授权的 ReminderKit store，编辑助手还可读取分区归属数据。
+// [OUTPUT]: iCloud 分组、列表、分区、事项顺序及可验证的分区归属。
+// [POS]: 独立连接器和 Reminders Editor 共用的只读层级操作。
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
+#ifndef VOLAIR_LAYOUT_ONLY
 #include <sqlite3.h>
+#endif
 
 @interface REMStore (TotoroHierarchy)
 - (NSArray *)fetchListSectionsForListSectionContext:(id)context error:(NSError **)error;
@@ -13,6 +15,8 @@
 - (id)storage;
 - (id)groupContext;
 - (id)sectionContext;
+- (NSOrderedSet *)listIDsOrdering;
+- (NSOrderedSet *)reminderIDsOrdering;
 - (NSArray *)fetchGroupsWithError:(NSError **)error;
 - (NSArray *)fetchListsAndSublistsWithError:(NSError **)error;
 - (NSArray *)fetchRemindersAndSubtasksWithError:(NSError **)error;
@@ -23,8 +27,33 @@
 - (NSString *)displayName;
 @end
 
-static NSString *totoroUUID(REMObjectID *objectID) {
-    return objectID.uuid.UUIDString.lowercaseString;
+static NSString *totoroUUID(id objectID) {
+    if ([objectID isKindOfClass:[NSString class]]) {
+        objectID = [[NSUUID alloc] initWithUUIDString:objectID];
+    }
+    if ([objectID isKindOfClass:[NSUUID class]]) return [(NSUUID *)objectID UUIDString].lowercaseString;
+    if (![objectID respondsToSelector:@selector(uuid)]) return nil;
+    return [[(REMObjectID *)objectID uuid] UUIDString].lowercaseString;
+}
+
+static NSArray<NSString *> *totoroOrderedIDs(NSOrderedSet *ordering) {
+    if (![ordering isKindOfClass:[NSOrderedSet class]]) return @[];
+    NSMutableArray<NSString *> *ids = [NSMutableArray arrayWithCapacity:ordering.count];
+    for (id objectID in ordering) {
+        NSString *identifier = totoroUUID(objectID);
+        if (identifier) [ids addObject:identifier];
+    }
+    return ids;
+}
+
+static NSArray *totoroOrderedNodes(NSArray *nodes, NSArray<NSString *> *ids) {
+    NSMutableDictionary<NSString *, NSNumber *> *ranks = [NSMutableDictionary dictionaryWithCapacity:ids.count];
+    [ids enumerateObjectsUsingBlock:^(NSString *identifier, NSUInteger rank, BOOL *stop) {
+        ranks[identifier] = @(rank);
+    }];
+    return [nodes sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [(ranks[a[@"id"]] ?: @(NSUIntegerMax)) compare:(ranks[b[@"id"]] ?: @(NSUIntegerMax))];
+    }];
 }
 
 static NSMutableDictionary *totoroListNode(id list) {
@@ -51,6 +80,7 @@ static NSArray *totoroSections(REMStore *store, id list) {
     return nodes;
 }
 
+#ifndef VOLAIR_LAYOUT_ONLY
 static void totoroReadMemberships(NSURL *file, NSMutableDictionary *memberships) {
     // 单项 ReminderKit 查询也会返回已作废的归属。用只读查询按更新时间应用墓碑。
     const char *query =
@@ -128,16 +158,22 @@ static NSArray *totoroItems(id list, NSArray *sections, NSDictionary *membership
     }
     return nodes;
 }
+#endif
 
 static NSDictionary *totoroReadHierarchy(BOOL includeItems) {
     if ([EKEventStore authorizationStatusForEntityType:EKEntityTypeReminder] != EKAuthorizationStatusFullAccess) {
         fail(@"Reminders Editor needs full Reminders access");
     }
-    REMStore *store = [REMStore new];
+    REMStore *store = [NSClassFromString(@"REMStore") new];
+    if (![store respondsToSelector:@selector(fetchAccountsWithError:)]) fail(@"ReminderKit layout is unavailable");
     NSError *error = nil;
     NSArray *accounts = [store fetchAccountsWithError:&error];
     if (!accounts) fail(error.localizedDescription ?: @"Could not read Reminders accounts");
+#ifdef VOLAIR_LAYOUT_ONLY
+    (void)includeItems;
+#else
     NSDictionary *memberships = includeItems ? totoroLoadMemberships() : nil;
+#endif
     NSMutableArray *result = [NSMutableArray array];
     for (id account in accounts) {
         id storage = [account storage];
@@ -148,6 +184,8 @@ static NSDictionary *totoroReadHierarchy(BOOL includeItems) {
         if (!groups) fail(error.localizedDescription ?: @"Could not read list groups");
         NSArray *lists = [account fetchListsAndSublistsWithError:&error];
         if (!lists) fail(error.localizedDescription ?: @"Could not read reminder lists");
+        NSArray<NSString *> *listOrder = [account respondsToSelector:@selector(listIDsOrdering)]
+            ? totoroOrderedIDs([account listIDsOrdering]) : @[];
 
         NSMutableArray *groupNodes = [NSMutableArray arrayWithCapacity:groups.count];
         for (id group in groups) [groupNodes addObject:totoroListNode(group)];
@@ -157,10 +195,19 @@ static NSDictionary *totoroReadHierarchy(BOOL includeItems) {
             NSMutableDictionary *node = totoroListNode(list);
             NSArray *sections = totoroSections(store, list);
             node[@"sections"] = sections;
+            if ([list respondsToSelector:@selector(reminderIDsOrdering)]) {
+                node[@"item_order"] = totoroOrderedIDs([list reminderIDsOrdering]);
+            }
+#ifndef VOLAIR_LAYOUT_ONLY
             if (includeItems) node[@"items"] = totoroItems(list, sections, memberships[node[@"id"]]);
+#endif
             [listNodes addObject:node];
         }
-        [result addObject:@{@"name": [storage name] ?: @"", @"groups": groupNodes, @"lists": listNodes}];
+        [result addObject:@{
+            @"name": [storage name] ?: @"",
+            @"groups": totoroOrderedNodes(groupNodes, listOrder),
+            @"lists": totoroOrderedNodes(listNodes, listOrder),
+        }];
     }
     if (!result.count) fail(@"No active iCloud Reminders account");
     return @{@"status": @"ok", @"schema_version": @1, @"accounts": result};

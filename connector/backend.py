@@ -218,8 +218,13 @@ def project_tree(snapshot, hierarchy, include_completed=True, group=None):
     for row in snapshot['reminders']:
         if include_completed or not row['fields']['completed']:
             by_list[row['calendarId'].casefold()].append(row)
+    metadata = hierarchy['accounts']
+    prior_lists = {source['id'].casefold(): source for account in metadata for source in account['lists']}
+    cached_memberships = hierarchy.get('section_memberships', {})
+    memberships_fresh = hierarchy.get('section_membership_fresh', True)
+    layout = snapshot.get('layout', {}).get('accounts') or metadata
     accounts = []
-    for original in hierarchy['accounts']:
+    for original in layout:
         groups = original['groups']
         group_ids = {g['id'] for g in groups if not group or g['name'].casefold() == group.casefold()}
         lists = []
@@ -231,15 +236,17 @@ def project_tree(snapshot, hierarchy, include_completed=True, group=None):
             remaining = {row['id'].casefold(): row for row in by_list[key]}
             items = []
             sections = {entry['id'] for entry in source.get('sections', [])}
-            for member in source.get('items', []):
-                value = remaining.pop(member['id'].casefold(), None)
-                if value:
-                    section = member.get('section_id')
-                    items.append(public_item(value, section if section in sections else None))
-            for value in remaining.values():
-                section = hierarchy.get('section_memberships', {}).get(value['id'].casefold())
-                items.append(public_item(value, section if section in sections else None))
-            lists.append({**source, 'id': calendar['id'], 'writable': calendar['writable'], 'items': items})
+            prior = prior_lists.get(key, {})
+            if sections and 'items' not in prior:
+                memberships_fresh = False
+            memberships = {member['id'].casefold(): member.get('section_id') for member in prior.get('items', [])}
+            layout_order = [identifier.casefold() for identifier in source.get('item_order', [])]
+            for identifier in dict.fromkeys([*layout_order, *memberships, *remaining]):
+                if identifier in remaining:
+                    section = memberships.get(identifier, cached_memberships.get(identifier))
+                    items.append(public_item(remaining[identifier], section if section in sections else None))
+            node = {name: value for name, value in source.items() if name != 'item_order'}
+            lists.append({**node, 'id': calendar['id'], 'writable': calendar['writable'], 'items': items})
         accounts.append({'name': original['name'], 'groups': groups, 'lists': lists})
     if not group:
         unmatched = {}
@@ -253,4 +260,4 @@ def project_tree(snapshot, hierarchy, include_completed=True, group=None):
             })
         accounts.extend(unmatched.values())
     return {'schema_version': 2, 'accounts': accounts,
-            'section_membership_fresh': hierarchy.get('section_membership_fresh', True) and not calendars}
+            'section_membership_fresh': memberships_fresh and not calendars}

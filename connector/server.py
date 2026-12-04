@@ -25,7 +25,7 @@ from .backend import (
 )
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_BUILD = 6
+CONNECTOR_BUILD = 7
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937
@@ -49,7 +49,7 @@ class Connector(ThreadingHTTPServer):
         os.chmod(database, 0o600)
 
     def tree(self, include_completed, group):
-        snapshot = self.native.request({'op': 'snapshot'})
+        snapshot = self.native.request({'op': 'snapshot', 'includeLayout': True})
         return project_tree(snapshot, self.hierarchy.read(), include_completed, group)
 
     def create(self, payload):
