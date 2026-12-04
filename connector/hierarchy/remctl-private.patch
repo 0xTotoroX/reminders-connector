@@ -1,0 +1,124 @@
+--- a/remctl-private.m
++++ b/remctl-private.m
+@@ -1,5 +1,6 @@
+ #import <Foundation/Foundation.h>
+ #import <AppKit/AppKit.h>
++#import <EventKit/EventKit.h>
+ #define REMCTL_PRIVATE_PROTOCOL_VERSION 4
+ #include <arpa/inet.h>
+ #include <netdb.h>
+@@ -280,8 +281,64 @@
+ static void failException(NSString *prefix, NSException *exception) {
+     NSString *reason = exception.reason ?: exception.name ?: @"Unknown Objective-C exception";
+     fail([NSString stringWithFormat:@"%@: %@", prefix ?: @"Objective-C exception", reason]);
++}
++
++#include "reminders-hierarchy.h"
++
++static void remindersAuthorization(BOOL request) {
++    EKAuthorizationStatus state = [EKEventStore authorizationStatusForEntityType:EKEntityTypeReminder];
++    if (request && state == EKAuthorizationStatusNotDetermined) {
++        EKEventStore *eventStore = [EKEventStore new];
++        dispatch_semaphore_t completion = dispatch_semaphore_create(0);
++        __block NSError *accessError = nil;
++        [eventStore requestFullAccessToRemindersWithCompletion:^(BOOL granted, NSError *error) {
++            if (!granted) accessError = error;
++            dispatch_semaphore_signal(completion);
++        }];
++        if (dispatch_semaphore_wait(completion, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC))) {
++            fail(@"Timed out waiting for macOS Reminders authorization");
++        }
++        if (accessError) fail(accessError.localizedDescription);
++        state = [EKEventStore authorizationStatusForEntityType:EKEntityTypeReminder];
++    }
++    BOOL authorized = state == EKAuthorizationStatusFullAccess;
++    NSDictionary *names = @{
++        @(EKAuthorizationStatusFullAccess): @"full_access",
++        @(EKAuthorizationStatusDenied): @"denied",
++        @(EKAuthorizationStatusNotDetermined): @"not_determined",
++        @(EKAuthorizationStatusRestricted): @"restricted",
++        @(EKAuthorizationStatusWriteOnly): @"write_only",
++    };
++    output(@{
++        @"status": @"ok",
++        @"authorized": @(authorized),
++        @"authorization": names[@(state)] ?: @"unknown",
++    });
+ }
+
++#if REMINDERS_EDITOR_APP
++static void validateEditorAppCommand(NSString *action, NSDictionary *command) {
++    NSDictionary *fields = @{
++        @"read_hierarchy": @[@"includeItems"],
++        @"authorization_status": @[],
++        @"request_authorization": @[],
++        @"create_group": @[@"name"],
++        @"set_list_appearance": @[@"listId", @"name"],
++        @"set_list_parent_group": @[@"listId", @"groupId"],
++        @"create_section": @[@"listId", @"name", @"existingSectionIds"],
++        @"rename_section": @[@"sectionId", @"name"],
++        @"assign_section": @[@"id", @"sectionId"],
++        @"clear_section": @[@"id", @"sectionId"],
++    };
++    NSArray *keys = fields[action];
++    if (!keys) fail(@"Action is unavailable in the Reminders Editor app");
++    NSSet *expected = [NSSet setWithArray:[keys arrayByAddingObject:@"action"]];
++    if (![expected isEqualToSet:[NSSet setWithArray:command.allKeys]]) {
++        fail(@"Wrong arguments for the Reminders Editor app action");
++    }
++}
++#endif
++
+ static NSDictionary *selectorCapability(id target, SEL selector) {
+     BOOL responds = target && [target respondsToSelector:selector];
+     NSMutableDictionary *result = [NSMutableDictionary dictionaryWithDictionary:@{
+@@ -847,6 +904,18 @@
+         NSDictionary *cmd = (NSDictionary *)json;
+         @try {
+         NSString *action = cmd[@"action"];
++#if REMINDERS_EDITOR_APP
++        if (![action isKindOfClass:[NSString class]]) fail(@"An action name is required");
++        validateEditorAppCommand(action, cmd);
++#endif
++        if ([action isEqualToString:@"read_hierarchy"]) {
++            output(totoroReadHierarchy([cmd[@"includeItems"] boolValue]));
++            return 0;
++        }
++        if ([action isEqualToString:@"authorization_status"] || [action isEqualToString:@"request_authorization"]) {
++            remindersAuthorization([action isEqualToString:@"request_authorization"]);
++            return 0;
++        }
+         if ([action isEqualToString:@"protocol_version"]) {
+             output(@{@"status": @"ok", @"protocolVersion": @(REMCTL_PRIVATE_PROTOCOL_VERSION)});
+             return 0;
+@@ -986,6 +1055,7 @@
+             @"add_subtasks",
+             @"clone_reminder_tree_to_list",
+             @"assign_section",
++            @"clear_section",
+             @"assign_smart_list_section",
+             @"add_section_and_assign",
+             @"assign_sharee",
+@@ -2430,7 +2500,8 @@
+             }
+             details[@"subtaskURLs"] = subtaskURLs;
+             details[@"subtasks"] = subtaskDetails;
+-        } else if ([action isEqualToString:@"assign_section"]) {
++        } else if ([action isEqualToString:@"assign_section"] || [action isEqualToString:@"clear_section"]) {
++            BOOL clearing = [action isEqualToString:@"clear_section"];
+             NSString *sectionID = cmd[@"sectionId"];
+             if (![sectionID isKindOfClass:[NSString class]] || sectionID.length == 0) fail(@"sectionId is required");
+             id sectionObjectID = [REMObjectID objectIDWithURL:sectionURL(sectionID)];
+@@ -2445,10 +2516,10 @@
+             if (!sectionContext || ![sectionContext respondsToSelector:@selector(setUnsavedMembershipsOfRemindersInSections:)]) {
+                 fail(@"ReminderKit section context unavailable");
+             }
+-            id membership = [[REMMembership alloc] initWithMemberIdentifier:[objectID uuid] groupIdentifier:[sectionObjectID uuid] isObsolete:NO modifiedOn:[NSDate date]];
++            id membership = [[REMMembership alloc] initWithMemberIdentifier:[objectID uuid] groupIdentifier:[sectionObjectID uuid] isObsolete:clearing modifiedOn:[NSDate date]];
+             id memberships = [[REMMemberships alloc] initWithMemberships:@[membership]];
+             [sectionContext setUnsavedMembershipsOfRemindersInSections:memberships];
+-            details[@"sectionId"] = sectionID;
++            details[@"sectionId"] = clearing ? [NSNull null] : sectionID;
+         } else if ([action isEqualToString:@"assign_smart_list_section"]) {
+             NSString *sectionID = cmd[@"sectionId"];
+             NSString *smartListID = cmd[@"smartListId"];

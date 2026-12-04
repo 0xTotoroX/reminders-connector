@@ -1,0 +1,159 @@
+"""Contract checks for the service without touching the user's live Reminders."""
+from copy import deepcopy
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+import uuid
+
+from .backend import ConnectorError
+from .server import Connector
+
+LIST = 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA'
+READ_ONLY = 'BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB'
+
+
+class MemoryStore:
+    authorized = True
+
+    def __init__(self):
+        self.items = {}
+        self.writes = 0
+        self.fail_after_create = False
+        self.calendars = [
+            {'id': LIST, 'title': 'Test', 'source': 'icloud', 'sourceTitle': 'iCloud', 'writable': True},
+            {'id': READ_ONLY, 'title': 'Shared', 'source': 'icloud', 'sourceTitle': 'iCloud', 'writable': False},
+        ]
+
+    def request(self, payload):
+        op = payload['op']
+        if op == 'status':
+            return {'authorized': self.authorized}
+        if not self.authorized:
+            raise ConnectorError(403, 'unauthorized')
+        if op == 'calendars':
+            return {'calendars': self.calendars}
+        if op == 'snapshot':
+            selected = payload.get('calendarID')
+            return {'calendars': self.calendars, 'reminders': [
+                deepcopy(row) for row in self.items.values() if not selected or row['calendarId'] == selected
+            ]}
+        item_id = payload.get('id')
+        if item_id:
+            item = self.items[item_id]
+            if item['readOnly']:
+                raise ConnectorError(409, 'read only')
+            if any(item['fields'][key] != value for key, value in payload['expected'].items()):
+                raise ConnectorError(409, 'changed')
+            item['fields'].update(payload['fields'])
+        else:
+            for item in self.items.values():
+                if payload.get('createMarker') is not None and item['marker'] == payload['createMarker']:
+                    return deepcopy(item)
+            if payload['calendarID'] == READ_ONLY:
+                raise ConnectorError(409, 'read only')
+            item = {
+                'id': str(uuid.uuid4()).upper(), 'calendarId': payload['calendarID'], 'readOnly': False,
+                'externalId': 'cloud', 'recurring': False, 'marker': payload.get('createMarker'), 'url': None,
+                'fields': {'title': '', 'notes': '', 'completed': False, 'due': None, 'priority': 0,
+                           'column': 'todo', 'parentId': None, **payload['fields']},
+            }
+            self.items[item['id']] = item
+        self.writes += 1
+        if not item_id and self.fail_after_create:
+            self.fail_after_create = False
+            raise ConnectorError(503, 'response uncertain')
+        return deepcopy(item)
+
+
+class Metadata:
+    def read(self):
+        return {'accounts': [{'groups': [{'id': 'p', 'name': 'Project'}],
+                              'lists': [{'id': LIST.lower(), 'name': 'Old', 'parent_group_id': 'p',
+                                         'sections': [], 'items': []}],
+                              'name': 'iCloud'}], 'section_membership_fresh': True}
+
+
+class ConnectorTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.native = MemoryStore()
+        self.path = Path(self.directory.name) / 'creates.sqlite'
+        self.start()
+
+    def start(self):
+        self.server = Connector(0, 'test-token', self.native, Metadata(), self.path)
+        self.worker = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01})
+        self.worker.start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.worker.join()
+        self.server.server_close()
+
+    def tearDown(self):
+        self.stop()
+
+    def request(self, path, payload=None, method=None, token='test-token'):
+        connection = HTTPConnection('127.0.0.1', self.server.server_port, timeout=2)
+        try:
+            connection.request(method or ('GET' if payload is None else 'POST'), '/api/reminders/' + path,
+                               None if payload is None else json.dumps(payload),
+                               {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+            result = connection.getresponse()
+            return result.status, json.load(result)
+        finally:
+            connection.close()
+
+    def test_two_clients_share_the_object_and_field_preflight(self):
+        code, first = self.request('items', {'title': 'Initial', 'list_id': LIST})
+        self.assertEqual(code, 200)
+        bindings = {'calendarId': LIST}
+        code, snapshot = self.request('sync', {'op': 'snapshot', 'bindings': bindings})
+        self.assertEqual(code, 200)
+        prior = snapshot['reminders'][0]
+        self.assertEqual(prior['id'], first['id'])
+        intent = {'taskId': 'test', 'action': 'update', 'expected': prior,
+                  'desired': {**prior['fields'], 'title': 'Changed from Palboo'}}
+        self.assertEqual(self.request('sync', {'op': 'write', 'bindings': bindings, 'intent': intent})[0], 200)
+        self.assertEqual(self.request('items/' + prior['id'], {'completed': True, 'expected': {'completed': False}},
+                                      'PATCH')[0], 200)
+        self.assertEqual(self.request('sync', {'op': 'write', 'bindings': bindings, 'intent': intent})[0], 409)
+        _, tree = self.request('tree')
+        item = tree['accounts'][0]['lists'][0]['items'][0]
+        self.assertTrue(item['completed'])
+        self.assertEqual(item['title'], 'Changed from Palboo')
+        self.assertEqual(self.native.writes, 3)
+
+    def test_lost_response_does_not_duplicate_either_clients_create(self):
+        self.native.fail_after_create = True
+        request_id = str(uuid.uuid4())
+        payload = {'title': 'Volair', 'list_id': LIST, 'request_id': request_id}
+        self.assertEqual(self.request('items', payload)[0], 503)
+        self.stop()
+        self.start()
+        self.assertEqual(self.request('items', payload)[0], 409)
+        self.native.fail_after_create = True
+        pending = {'op': 'write', 'bindings': {'calendarId': LIST}, 'intent': {
+            'taskId': str(uuid.uuid4()), 'action': 'create', 'expected': None,
+            'desired': {'title': 'Palboo', 'notes': '', 'completed': False},
+        }}
+        self.assertEqual(self.request('sync', pending)[0], 503)
+        self.stop()
+        self.start()
+        self.assertEqual(self.request('sync', pending)[0], 200)
+        self.assertEqual(len(self.native.items), 2)
+
+    def test_authorization_and_read_only_scope(self):
+        self.assertEqual(self.request('items', {'title': 'Read only', 'list_id': READ_ONLY})[0], 409)
+        self.assertEqual(self.request('tree', token='other')[0], 401)
+        self.native.authorized = False
+        self.assertEqual(self.request('tree')[0], 403)
+        self.assertEqual(len(self.native.items), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
