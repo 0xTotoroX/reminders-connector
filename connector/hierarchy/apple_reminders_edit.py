@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# [INPUT] Signed hierarchy and section reader apps, or an authorized native caller.
+# [OUTPUT] Reminders hierarchy with explicitly live or cached membership, and edit results.
+# [POS] Shared connector adapter for metadata outside EventKit.
+# [PROTOCOL] Keep connector/AGENTS.md in sync.
 """通过 ReminderKit 编辑 Apple 提醒事项的分组、分区和归属。"""
 
 import argparse
@@ -20,6 +24,7 @@ from apple_reminders_tree import read_reminders
 
 NATIVE = Path(__file__).resolve().with_name("remctl-private")
 HELPER_APP = NATIVE.with_name("Reminders Editor.app")
+SECTION_READER = NATIVE.with_name("Reminders Section Reader.app")
 MEMBERSHIP_CACHE = Path.home() / "Library/Application Support/RemindersConnector/hierarchy.json"
 LEGACY_CACHE = Path.home() / ".local/share/0xTotoro/reminders-meta.json"
 
@@ -50,6 +55,7 @@ def parser():
     native.add_argument("--include-items", action="store_true", help="同时读取事项 ID 和分区归属")
     commands.add_parser("access", help="查看调用方的 macOS 提醒事项权限")
     commands.add_parser("authorize", help="向 macOS 请求提醒事项权限")
+    commands.add_parser("authorize-section-folder", help="请求只读访问提醒事项分区目录")
     commands.add_parser("group-create", help="创建分组").add_argument("name", type=name_argument)
 
     rename_group = commands.add_parser("group-rename", help="重命名分组")
@@ -114,7 +120,7 @@ def require(tree, kind, identifier):
     return node, account, parent
 
 
-def run_helper_app(payload, interactive, timeout):
+def run_helper_app(app, payload, interactive, timeout):
     with tempfile.TemporaryDirectory(prefix="apple-reminders-editor-") as scratch:
         directory = Path(scratch)
         input_path = directory / "request.json"
@@ -128,7 +134,7 @@ def run_helper_app(payload, interactive, timeout):
         if not interactive:
             command.append("-g")
         command.extend([
-            "-a", str(HELPER_APP), "-i", str(input_path),
+            "-a", str(app), "-i", str(input_path),
             "-o", str(output_path), "--stderr", str(error_path),
         ])
         deadline = time.monotonic() + timeout
@@ -152,7 +158,7 @@ def call_reminderkit(request, expected_status, route, timeout=30):
     payload = json.dumps(request)
     try:
         if route == "app":
-            process = run_helper_app(payload, request["action"] == "request_authorization", timeout)
+            process = run_helper_app(HELPER_APP, payload, request["action"] == "request_authorization", timeout)
         else:
             process = subprocess.run(
                 [str(NATIVE)], input=payload, capture_output=True, text=True, timeout=timeout,
@@ -160,6 +166,10 @@ def call_reminderkit(request, expected_status, route, timeout=30):
     except subprocess.TimeoutExpired as error:
         raise ValueError("系统调用超时，结果未确认。请先重新读取再决定是否重试。") from error
 
+    return helper_response(process, expected_status)
+
+
+def helper_response(process, expected_status):
     try:
         result = json.loads(process.stdout)
     except json.JSONDecodeError as error:
@@ -168,6 +178,12 @@ def call_reminderkit(request, expected_status, route, timeout=30):
     if process.returncode or result.get("status") != expected_status:
         raise ValueError(f"系统拒绝操作：{result.get('message', result)}")
     return result
+
+
+def call_section_reader(action, *, interactive=False, timeout=4):
+    payload = json.dumps({"action": action})
+    process = run_helper_app(SECTION_READER, payload, interactive, timeout)
+    return helper_response(process, "ok")
 
 
 def reminder_access(preferred_route):
@@ -182,20 +198,40 @@ def reminder_access(preferred_route):
 def read_native_tree(include_items, route):
     if route == "auto":
         route = reminder_access(route)["route"]
+    live_items = include_items
+    memberships = None
+    if include_items and route == "app" and SECTION_READER.is_dir():
+        try:
+            memberships = call_section_reader("read_memberships")["memberships"]
+        except (ValueError, OSError, subprocess.SubprocessError):
+            live_items = False
     try:
         result = call_reminderkit(
-            {"action": "read_hierarchy", "includeItems": include_items}, "ok", route,
+            {"action": "read_hierarchy", "includeItems": live_items}, "ok", route,
         )
     except ValueError:
-        if not include_items:
+        if not live_items:
             raise
-        # 目录受限时仍能读取分组、列表和分区定义。缓存只能提供上次已知的归属。
+        live_items = False
         result = call_reminderkit({"action": "read_hierarchy", "includeItems": False}, "ok", route)
+    if include_items and not live_items:
         return {
             "schema_version": result["schema_version"], "accounts": result["accounts"],
             "section_membership_fresh": False, "section_memberships": load_memberships(),
         }
+    if memberships is not None and live_items:
+        merge_section_memberships(result["accounts"], memberships)
     return {"schema_version": result["schema_version"], "accounts": result["accounts"]}
+
+
+def merge_section_memberships(accounts, memberships):
+    for account in accounts:
+        for node in account["lists"]:
+            sections = {section["id"] for section in node["sections"]}
+            assignments = memberships.get(node["id"], {})
+            for item in node["items"]:
+                section_id = assignments.get(item["id"])
+                item["section_id"] = section_id if section_id in sections else None
 
 
 def load_memberships():
@@ -370,6 +406,8 @@ def main():
             result["route"] = route
             if not result["authorized"]:
                 raise ValueError("macOS 尚未授权。请在「系统设置 → 隐私与安全性 → 提醒事项」检查调用方。")
+        elif args.operation == "authorize-section-folder":
+            result = call_section_reader("authorize_store_scope", interactive=True, timeout=125)
         else:
             with serialize_writes():
                 result = apply_edit(args)

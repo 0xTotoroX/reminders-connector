@@ -48,6 +48,28 @@ def assets(engine, args):
                 'tkinter', '_tkinter*', 'config-3.12-darwin'))
 
 
+def build_section_reader(hierarchy, sign):
+    app = hierarchy / 'Reminders Section Reader.app'
+    contents = app / 'Contents'
+    macos = contents / 'MacOS'
+    macos.mkdir(parents=True)
+    name = 'RemindersSectionReader'
+    source = ROOT / 'hierarchy'
+    profile = {
+        'CFBundleIdentifier': 'app.volair.reminders-section-reader',
+        'CFBundleName': 'Reminders Section Reader', 'CFBundleDisplayName': '提醒事项分区读取助手',
+        'CFBundleExecutable': name, 'CFBundlePackageType': 'APPL',
+        'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': '1.0',
+        'LSMinimumSystemVersion': '14.0', 'LSUIElement': True,
+    }
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(profile))
+    run('/usr/bin/xcrun', 'clang', '-arch', 'arm64', '-arch', 'x86_64',
+        '-mmacosx-version-min=14.0', '-fobjc-arc', '-O2', '-framework', 'AppKit',
+        '-lsqlite3', source / (name + '.m'), '-o', macos / name)
+    run('/usr/bin/codesign', '--sign', sign, '--entitlements',
+        source / 'reminders-section-reader.entitlements', app)
+
+
 def assemble(args, app):
     contents = app / 'Contents'
     engine = contents / 'Resources/engine'
@@ -61,6 +83,7 @@ def assemble(args, app):
     if args.hierarchy_app:
         run('/usr/bin/codesign', '--verify', '--deep', '--strict', args.hierarchy_app)
         run('/usr/bin/ditto', args.hierarchy_app, hierarchy / 'Reminders Editor.app')
+        build_section_reader(hierarchy, args.sign)
     assets(engine, args)
     run(engine / 'runtime/bin/python3', '-E', '-s', '-B', '-c',
         'import ssl, sqlite3; from connector import installer, cli', cwd=engine)
