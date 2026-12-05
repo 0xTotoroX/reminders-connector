@@ -9,7 +9,7 @@ private final class SetupWindow: NSObject, NSApplicationDelegate {
     private let window = NSPanel(
         contentRect: NSRect(x: 0, y: 0, width: 360, height: 142),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    private let status = NSTextField(wrappingLabelWithString: "连接 Apple 提醒事项，让 Volair 和 Palboo 共用一份清单。")
+    private let status = NSTextField(wrappingLabelWithString: "连接 Apple 提醒事项。")
     private var button: NSButton!
 
     func applicationDidFinishLaunching(_ notification: Notification) {

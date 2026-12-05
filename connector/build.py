@@ -94,7 +94,7 @@ def assemble(args, app):
         'CFBundleExecutable': 'RemindersConnector', 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': '1.0',
         'LSMinimumSystemVersion': '14.0', 'LSUIElement': True,
-        'NSRemindersFullAccessUsageDescription': '让 Volair 和 Palboo 在本机连接你的 Apple 提醒事项。',
+        'NSRemindersFullAccessUsageDescription': '允许连接器在这台 Mac 上读取和编辑你的 Apple 提醒事项。',
     }
     (contents / 'Info.plist').write_bytes(plistlib.dumps(profile))
     macos = contents / 'MacOS'
