@@ -189,6 +189,16 @@ def board_request(native, payload):
             'expected': {key: baseline[key] for key in SHARED_FIELDS}, 'strict': True,
             'identity': {key: expected.get(key) for key in ('externalId', 'marker')},
         }
+    elif action == 'deleteBoth' and isinstance(expected, dict):
+        target = require_id(expected.get('calendarId') or default)
+        if (not all_lists and target != default) or expected.get('readOnly') or expected.get('recurring'):
+            raise ConnectorError(409, '远端事项只读或不在同步范围内')
+        baseline = field_dict(expected.get('fields'))
+        return native.request({
+            'op': 'remove-checked', 'id': require_id(expected.get('id')), 'calendarID': target,
+            'expected': {key: baseline[key] for key in SHARED_FIELDS},
+            'strict': True, 'identity': {key: expected.get(key) for key in ('externalId', 'marker')},
+        })
     else:
         raise ConnectorError(400, '写入操作与远端身份不一致')
     remote = native.request(request)
