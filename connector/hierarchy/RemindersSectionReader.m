@@ -22,6 +22,45 @@ static NSDictionary *readMemberships(void) {
     }
 }
 
+static NSArray *deletedPairs(void) {
+    NSURL *root = beginRemindersStoresAccess();
+    if (!root) fail(@"Reminders section folder access is unavailable");
+    @try {
+        NSError *error = nil;
+        NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:root
+            includingPropertiesForKeys:nil options:0 error:&error];
+        if (!files) fail(error.localizedDescription);
+        NSMutableArray *pairs = [NSMutableArray array];
+        for (NSURL *file in files) {
+            if (![file.lastPathComponent hasPrefix:@"Data-"] || ![file.pathExtension isEqual:@"sqlite"]) continue;
+            sqlite3 *db = NULL;
+            sqlite3_stmt *stmt = NULL;
+            int rc = sqlite3_open_v2(file.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL);
+            if (rc == SQLITE_OK) {
+                sqlite3_busy_timeout(db, 1500);
+                rc = sqlite3_prepare_v2(db, "SELECT r.ZIDENTIFIER,l.ZIDENTIFIER "
+                    "FROM ZREMCDREMINDER r JOIN ZREMCDBASELIST l ON (l.Z_PK=r.ZLIST "
+                    "OR (r.ZLIST IS NULL AND r.ZACCOUNT=l.ZACCOUNT AND l.ZISGROUP=0)) "
+                    "WHERE r.ZMARKEDFORDELETION=1", -1, &stmt, NULL);
+            }
+            if (rc == SQLITE_OK) {
+                while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+                    if (sqlite3_column_bytes(stmt, 0) != 16 || sqlite3_column_bytes(stmt, 1) != 16) continue;
+                    NSUUID *item = [[NSUUID alloc] initWithUUIDBytes:sqlite3_column_blob(stmt, 0)];
+                    NSUUID *list = [[NSUUID alloc] initWithUUIDBytes:sqlite3_column_blob(stmt, 1)];
+                    [pairs addObject:@[item.UUIDString, list.UUIDString]];
+                }
+            }
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
+            if (rc != SQLITE_DONE) fail(@"Could not verify deleted reminders");
+        }
+        return pairs;
+    } @finally {
+        [root stopAccessingSecurityScopedResource];
+    }
+}
+
 static BOOL writeResponse(NSDictionary *response) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:response options:0 error:NULL];
     if (!data) return NO;
@@ -71,6 +110,8 @@ int main(void) {
             if ([action isEqual:@"authorize_store_scope"]) {
                 requestAuthorization();
                 return 1;
+            } else if ([action isEqual:@"read_deleted_ids"]) {
+                response = @{@"status": @"ok", @"pairs": deletedPairs()};
             } else if ([action isEqual:@"read_memberships"]) {
                 response = @{@"status": @"ok", @"memberships": readMemberships()};
             } else {

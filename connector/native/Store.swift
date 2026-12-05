@@ -32,6 +32,14 @@ private final class ReminderStore {
                 request["calendarID"] as? String,
                 includeLayout: request["includeLayout"] as? Bool == true
             )
+        case "prune-empty-section":
+            guard let calendarID = request["calendarID"] as? String,
+                let calendar = store.calendar(withIdentifier: calendarID), calendar.allowsContentModifications,
+                let sectionID = request["sectionID"] as? String, UUID(uuidString: sectionID) != nil,
+                let ids = request["itemIDs"] as? [String],
+                VolairRemoveEmptySection(calendarID, sectionID, ids)
+            else { throw StoreError(code: 409, message: "分区已变化或暂不可清理") }
+            return ["removedSection": sectionID]
         case "calendars":
             return ["calendars": calendars().map(calendarInfo)]
         case "write":

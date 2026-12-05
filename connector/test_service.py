@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from unittest.mock import Mock
 
 from .backend import ConnectorError
 from .server import Connector
@@ -121,6 +122,28 @@ class ConnectorTests(unittest.TestCase):
             return result.status, json.load(result)
         finally:
             connection.close()
+
+    def test_section_pruning_requires_fresh_membership_and_includes_completed_items(self):
+        section = str(uuid.uuid4())
+        item = {'id': str(uuid.uuid4()), 'section_id': section, 'completed': True}
+        calendar = {'id': LIST, 'sections': [{'id': section}], 'items': [item], 'writable': True}
+        tree = {'accounts': [{'lists': [calendar]}], 'section_membership_fresh': False}
+        self.server.tree = Mock(return_value=tree)
+        self.server.hierarchy.call = Mock()
+        self.server.native.request = Mock(return_value={'removedSection': section})
+        request = {'op': 'pruneEmptySection', 'listId': LIST, 'sectionId': section}
+        self.assertEqual(self.request('sync', request)[0], 409)
+        tree['section_membership_fresh'] = True
+        self.assertEqual(self.request('sync', request), (200, {'occupied': True}))
+        self.server.hierarchy.call.assert_not_called()
+        item['section_id'] = None
+        self.server.hierarchy.call.return_value = {'memberships': {LIST.lower(): {item['id']: section}}}
+        self.assertEqual(self.request('sync', request), (200, {'occupied': True}))
+        self.server.native.request.assert_not_called()
+        self.server.hierarchy.call.return_value = {'memberships': {LIST.lower(): {}}}
+        self.assertEqual(self.request('sync', request), (200, {'removedSection': section}))
+        self.server.native.request.assert_called_once_with({'op': 'prune-empty-section',
+            'calendarID': LIST, 'sectionID': section, 'itemIDs': [item['id']]})
 
     def test_two_clients_share_the_object_and_field_preflight(self):
         code, first = self.request('items', {'title': 'Initial', 'list_id': LIST})

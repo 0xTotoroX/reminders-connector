@@ -25,7 +25,7 @@ from .backend import (
 )
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_BUILD = 9
+CONNECTOR_BUILD = 10
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937
@@ -124,7 +124,18 @@ class Handler(BaseHTTPRequestHandler):
                                     query.get('group', [None])[0])
         with self.server.serial:
             if self.command == 'POST' and path == '/api/reminders/sync':
-                return board_request(self.server.native, self.body())
+                body = self.body()
+                if body.get('op') == 'verifiedDeletions':
+                    requested = body.get('pairs', [])
+                    if not isinstance(requested, list) or any(not isinstance(pair, list) or len(pair) != 2
+                                                              or not all(isinstance(i, str) for i in pair)
+                                                              for pair in requested):
+                        raise ConnectorError(400, '事项身份无效')
+                    proven = set(map(tuple, self.server.hierarchy.call('deleted-ids')['pairs']))
+                    return {'pairs': [pair for pair in requested if tuple(pair) in proven]}
+                if body.get('op') == 'pruneEmptySection':
+                    return self.prune_empty_section(body)
+                return board_request(self.server.native, body)
             if self.command == 'POST' and path == '/api/reminders/items':
                 return self.server.create(self.body())
             if self.command == 'POST' and path == '/api/reminders/organize':
@@ -143,6 +154,29 @@ class Handler(BaseHTTPRequestHandler):
                         'moveTo': body.get('list_id'),
                     }))
         raise ConnectorError(404, '未知的提醒事项入口')
+
+    def prune_empty_section(self, body):
+        list_id = require_id(body.get('listId')).lower()
+        section_id = require_id(body.get('sectionId')).lower()
+        tree = self.server.tree(True, None)
+        if not tree.get('section_membership_fresh'):
+            raise ConnectorError(409, '分区归属尚未实时确认')
+        for account in tree['accounts']:
+            for calendar in account['lists']:
+                if calendar['id'].lower() != list_id:
+                    continue
+                if not any(s['id'].lower() == section_id for s in calendar['sections']):
+                    return {'absent': True}
+                if any((item.get('section_id') or '').lower() == section_id for item in calendar['items']):
+                    return {'occupied': True}
+                # Re-read membership just before saving, including completed and nested reminders.
+                membership = self.server.hierarchy.call('live-memberships')['memberships'].get(list_id, {})
+                ids = [item['id'].lower() for item in calendar['items']]
+                if any(membership.get(item) == section_id for item in ids):
+                    return {'occupied': True}
+                return self.server.native.request({'op': 'prune-empty-section',
+                    'calendarID': calendar['id'], 'sectionID': section_id, 'itemIDs': ids})
+        raise ConnectorError(409, '原列表暂不可用')
 
     def organize(self, body):
         operation = body.get('operation')
