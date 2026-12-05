@@ -274,21 +274,17 @@ private final class ReminderStore {
 }
 
 enum ConnectorStore {
-    @MainActor static func authorize() async throws {
-        let state = try await ReminderStore().handle(["op": "authorize"])
-        guard state["authorized"] as? Bool == true else {
-            throw StoreError(code: 403, message: "请在系统设置的「隐私与安全性 → 提醒事项」中允许访问")
-        }
-    }
-
     @MainActor static func run() async {
-        NSApplication.shared.setActivationPolicy(.prohibited)
         let payload = FileHandle.standardInput.readDataToEndOfFile()
         let result: [String: Any]
         do {
             guard payload.count <= 1_048_576,
                 let input = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
             else { throw StoreError(code: 400, message: "请求格式无效") }
+            let interactive = input["op"] as? String == "authorize"
+            let app = NSApplication.shared
+            app.setActivationPolicy(interactive ? .accessory : .prohibited)
+            if interactive { app.activate() }
             let data = try await ReminderStore().handle(input)
             result = ["ok": true, "data": data]
         } catch let error as StoreError {

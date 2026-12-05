@@ -1,4 +1,4 @@
-"""[INPUT] Explicitly authorized connector app and the current GUI login domain.
+"""[INPUT] Explicit setup request, signed connector app and the current GUI login domain.
 [OUTPUT] Rollback-capable installation, private runtime discovery and optional folder consent.
 [POS] Invoked by the setup window; neither host owns the background process.
 [PROTOCOL] Keep connector/AGENTS.md in sync.
@@ -165,23 +165,36 @@ def install(source, directory=DATA, discovery=DISCOVERY):
     return app
 
 
+def configure(source):
+    # Launch Services attributes Reminders access differently inside Volair.
+    # Request it from the standalone application identity used by the service.
+    with tempfile.TemporaryDirectory(prefix='volair-reminders-setup-') as temporary:
+        standalone = Path(temporary) / 'Reminders Connector.app'
+        subprocess.run(['/usr/bin/ditto', str(source), str(standalone)], check=True)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(standalone)], check=True)
+        if not EventKit(standalone).request({'op': 'authorize'}).get('authorized'):
+            raise RuntimeError('请允许连接器访问 Apple 提醒事项。')
+        app = install(standalone)
+    hierarchy = app / 'Contents/Resources/engine/connector/hierarchy/apple_reminders_edit.py'
+    try:
+        return Hierarchy(hierarchy).call('authorize-section-folder', timeout=130).get('authorized') is True
+    except ConnectorError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('--configure-sections', action='store_true')
     args = parser.parse_args()
     try:
-        app = install(args.source)
+        if args.configure_sections:
+            print(json.dumps({'sectionsAuthorized': configure(args.source)}))
+        else:
+            install(args.source)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 1
-    if args.configure_sections:
-        hierarchy = app / 'Contents/Resources/engine/connector/hierarchy/apple_reminders_edit.py'
-        try:
-            authorized = Hierarchy(hierarchy).call('authorize-section-folder', timeout=130).get('authorized') is True
-        except ConnectorError:
-            authorized = False
-        print(json.dumps({'sectionsAuthorized': authorized}))
     return 0
 
 
