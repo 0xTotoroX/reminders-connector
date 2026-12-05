@@ -8,7 +8,7 @@
 | `native/ReminderLayout.h`、`native/ReminderLayout.m` | 在同一授权进程中读取 macOS 提供的实时 iCloud 群组、清单、分区名称与顺序 |
 | `server.py`、`backend.py` | 受配对保护的本机服务、写前核对、去重与数据投影 |
 | `hierarchy/` | 层级助手补丁、分区只读助手、系统层级回退和第三方许可 |
-| `installer.py`、`build.py` | 独立安装、可选目录授权、恢复、签名与运行时封装 |
+| `installer.py`、`build.py` | 安装独立后台、可选目录授权、恢复、签名与 Volair 随包所需的双架构运行时 |
 | `client.py`、`cli.py`、`../bin/rem` | 同一连接器的终端入口 |
 | `test_service.py` | HTTP 合同、冲突和创建回执丢失的替身测试 |
 

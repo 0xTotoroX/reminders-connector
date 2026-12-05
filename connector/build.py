@@ -1,6 +1,6 @@
-"""[INPUT] Pinned standalone Python archive or audited local runtime, optional signed hierarchy helper.
-[OUTPUT] Signed, independent macOS Reminders Connector ZIP with no user data.
-[POS] Distribution build entry, independent of Volair and the old Hub.
+"""[INPUT] Pinned Python archive or audited local runtimes and an optional signed hierarchy helper.
+[OUTPUT] Signed macOS Reminders Connector ZIP, with optional dual-architecture runtime.
+[POS] Builds the independent service that Volair can carry in its application bundle.
 [PROTOCOL] Keep connector/AGENTS.md in sync.
 """
 import argparse
@@ -21,15 +21,33 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def copy_runtime(source, destination, licenses):
+    if not (source / 'bin/python3').is_file():
+        raise ValueError('Python 运行时缺少解释器')
+    shutil.copytree(source, destination, symlinks=True)
+    source_licenses = source.parent / 'licenses'
+    if source_licenses.is_dir():
+        shutil.copytree(source_licenses, licenses)
+
+
 def assets(engine, args):
     destination = engine / 'runtime'
+    if args.intel_runtime:
+        for architecture, source in (('arm64', args.runtime), ('x86_64', args.intel_runtime)):
+            run('/usr/bin/lipo', '-verify_arch', architecture, source / 'bin/python3')
+            copy_runtime(source, engine / f'runtime-{architecture}', engine / 'licenses' / architecture)
+        launcher = destination / 'bin/python3'
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(
+            '#!/bin/sh\n'
+            'set -eu\n'
+            'architecture="$(/usr/bin/uname -m)"\n'
+            'exec "${0%/*}/../../runtime-$architecture/bin/python3" "$@"\n'
+        )
+        launcher.chmod(0o755)
+        return
     if args.runtime:
-        if not (args.runtime / 'bin/python3').is_file():
-            raise ValueError('Python 运行时缺少解释器')
-        shutil.copytree(args.runtime, destination, symlinks=True)
-        licenses = args.runtime.parent / 'licenses'
-        if licenses.is_dir():
-            shutil.copytree(licenses, engine / 'licenses')
+        copy_runtime(args.runtime, destination, engine / 'licenses')
     else:
         data = args.python_archive
         if not args.sha256 or hashlib.sha256(data.read_bytes()).hexdigest() != args.sha256.lower():
@@ -123,11 +141,15 @@ def main():
     runtimes = parser.add_mutually_exclusive_group(required=True)
     runtimes.add_argument('--python-archive', type=Path)
     runtimes.add_argument('--runtime', type=Path, help='已审核本机 Python 运行时目录，用于开发验收')
+    parser.add_argument('--intel-runtime', type=Path,
+                        help='与 Apple 芯片的 --runtime 配合，生成 Volair 内置的双架构连接器')
     parser.add_argument('--sha256')
     parser.add_argument('--hierarchy-app', type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--sign', required=True)
     args = parser.parse_args()
+    if args.intel_runtime and not args.runtime:
+        parser.error('--intel-runtime requires an Apple silicon --runtime')
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
