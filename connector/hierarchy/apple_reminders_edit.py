@@ -51,6 +51,8 @@ def parser():
     commands = cli.add_subparsers(dest="operation", required=True)
     tree = commands.add_parser("tree", help="读取分组、列表和分区")
     tree.add_argument("--include-items", action="store_true", help="同时读取事项和分区归属")
+    commands.add_parser("deleted-ids", help="读取已经在 Apple 删除的事项身份")
+    commands.add_parser("live-memberships", help="核实分区当前成员")
     native = commands.add_parser("native-tree", help="通过已授权的助手读取当前层级")
     native.add_argument("--include-items", action="store_true", help="同时读取事项 ID 和分区归属")
     commands.add_parser("access", help="查看调用方的 macOS 提醒事项权限")
@@ -396,6 +398,10 @@ def main():
     try:
         if args.operation == "tree":
             result = read_reminders(include_items=args.include_items)
+        elif args.operation == "deleted-ids":
+            result = call_section_reader("read_deleted_ids")
+        elif args.operation == "live-memberships":
+            result = call_section_reader("read_memberships")
         elif args.operation == "native-tree":
             result = read_native_tree(args.include_items, args.route)
         elif args.operation == "access":
