@@ -1,8 +1,9 @@
 """[INPUT] Explicitly authorized connector app and the current GUI login domain.
-[OUTPUT] Rollback-capable installation and private runtime discovery.
+[OUTPUT] Rollback-capable installation, private runtime discovery and optional folder consent.
 [POS] Invoked by the setup window; neither host owns the background process.
 [PROTOCOL] Keep connector/AGENTS.md in sync.
 """
+import argparse
 import fcntl
 from http.client import HTTPConnection
 import json
@@ -16,7 +17,7 @@ import sys
 import tempfile
 import time
 
-from .backend import DISCOVERY, EventKit, write_private
+from .backend import ConnectorError, DISCOVERY, EventKit, Hierarchy, write_private
 from .server import CONNECTOR_BUILD, CONNECTOR_ID, DATA, HOST, PORT
 
 LABEL = 'local.reminders-connector.service'
@@ -161,11 +162,28 @@ def install(source, directory=DATA, discovery=DISCOVERY):
                 if stopped:
                     launch('bootstrap', domain, str(definition))
                 raise
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('--configure-sections', action='store_true')
+    args = parser.parse_args()
+    try:
+        app = install(args.source)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.configure_sections:
+        hierarchy = app / 'Contents/Resources/engine/connector/hierarchy/apple_reminders_edit.py'
+        try:
+            authorized = Hierarchy(hierarchy).call('authorize-section-folder', timeout=130).get('authorized') is True
+        except ConnectorError:
+            authorized = False
+        print(json.dumps({'sectionsAuthorized': authorized}))
+    return 0
 
 
 if __name__ == '__main__':
-    try:
-        install(Path(sys.argv[1]))
-    except (IndexError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(str(error), file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

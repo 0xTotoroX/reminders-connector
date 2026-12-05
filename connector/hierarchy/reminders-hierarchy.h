@@ -3,9 +3,6 @@
 // [POS]: 独立连接器和 Reminders Editor 共用的只读层级操作。
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
-#ifndef VOLAIR_LAYOUT_ONLY
-#include <sqlite3.h>
-#endif
 
 @interface REMStore (TotoroHierarchy)
 - (NSArray *)fetchListSectionsForListSectionContext:(id)context error:(NSError **)error;
@@ -80,67 +77,17 @@ static NSArray *totoroSections(REMStore *store, id list) {
     return nodes;
 }
 
-#ifndef VOLAIR_LAYOUT_ONLY
-static void totoroReadMemberships(NSURL *file, NSMutableDictionary *memberships) {
-    // 单项 ReminderKit 查询也会返回已作废的归属。用只读查询按更新时间应用墓碑。
-    const char *query =
-        "SELECT lower(l.ZCKIDENTIFIER), lower(json_extract(m.value,'$.memberID')), "
-        "lower(json_extract(m.value,'$.groupID')), COALESCE(json_extract(m.value,'$.isObsolete'),0) "
-        "FROM ZREMCDBASELIST AS l, "
-        "json_each(CAST(l.ZMEMBERSHIPSOFREMINDERSINSECTIONSASDATA AS TEXT),'$.memberships') AS m "
-        "WHERE l.ZISGROUP=0 AND l.ZMARKEDFORDELETION=0 "
-        "ORDER BY l.Z_PK, COALESCE(json_extract(m.value,'$.modifiedOn'),0), m.key";
-    sqlite3 *db = NULL;
-    sqlite3_stmt *statement = NULL;
-    int result = sqlite3_open_v2(file.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL);
-    if (result == SQLITE_OK) {
-        sqlite3_busy_timeout(db, 1500);
-        result = sqlite3_prepare_v2(db, query, -1, &statement, NULL);
-    }
-    if (result == SQLITE_OK) {
-        while ((result = sqlite3_step(statement)) == SQLITE_ROW) {
-            const char *listID = (const char *)sqlite3_column_text(statement, 0);
-            const char *itemID = (const char *)sqlite3_column_text(statement, 1);
-            const char *sectionID = (const char *)sqlite3_column_text(statement, 2);
-            if (!listID || !itemID) continue;
-            NSString *list = @(listID), *item = @(itemID);
-            NSMutableDictionary *map = memberships[list];
-            if (!map) {
-                map = [NSMutableDictionary dictionary];
-                memberships[list] = map;
-            }
-            if (!sectionID || sqlite3_column_int(statement, 3)) {
-                [map removeObjectForKey:item];
-            } else {
-                map[item] = @(sectionID);
-            }
-        }
-    }
-    NSString *message = db ? @(sqlite3_errmsg(db)) : @"Could not open Reminders data";
-    sqlite3_finalize(statement);
-    sqlite3_close(db);
-    if (result != SQLITE_DONE) fail(message);
-}
+#if !defined(VOLAIR_LAYOUT_ONLY) && !REMINDERS_EDITOR_APP
+#include "reminders-memberships.h"
 
 static NSDictionary *totoroLoadMemberships(void) {
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:
         @"Library/Group Containers/group.com.apple.reminders/Container_v1/Stores"];
-    NSURL *root = [NSURL fileURLWithPath:path isDirectory:YES];
-    NSError *error = nil;
-    NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:root
-        includingPropertiesForKeys:nil options:0 error:&error];
-    if (!files) fail(error.localizedDescription ?: @"Could not read Reminders data directory");
-    NSMutableDictionary *memberships = [NSMutableDictionary dictionary];
-    BOOL found = NO;
-    for (NSURL *file in files) {
-        if (![file.lastPathComponent hasPrefix:@"Data-"] || ![file.pathExtension isEqualToString:@"sqlite"]) continue;
-        totoroReadMemberships(file, memberships);
-        found = YES;
-    }
-    if (!found) fail(@"No Reminders data store");
-    return memberships;
+    return totoroLoadMembershipsFrom([NSURL fileURLWithPath:path isDirectory:YES]);
 }
+#endif
 
+#ifndef VOLAIR_LAYOUT_ONLY
 static NSArray *totoroItems(id list, NSArray *sections, NSDictionary *memberships) {
     NSError *error = nil;
     NSArray *items = [list fetchRemindersAndSubtasksWithError:&error];
@@ -171,6 +118,9 @@ static NSDictionary *totoroReadHierarchy(BOOL includeItems) {
     if (!accounts) fail(error.localizedDescription ?: @"Could not read Reminders accounts");
 #ifdef VOLAIR_LAYOUT_ONLY
     (void)includeItems;
+#elif REMINDERS_EDITOR_APP
+    // The signed editor exposes item IDs. Its sibling reader supplies live memberships.
+    NSDictionary *memberships = nil;
 #else
     NSDictionary *memberships = includeItems ? totoroLoadMemberships() : nil;
 #endif
