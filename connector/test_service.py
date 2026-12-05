@@ -45,6 +45,16 @@ class MemoryStore:
                 result['layout'] = self.layout
             return result
         item_id = payload.get('id')
+        if op == 'remove-checked':
+            item = self.items.get(item_id)
+            if item is None:
+                raise ConnectorError(404, 'missing')
+            if (item['readOnly'] or item['recurring'] or item['calendarId'] != payload['calendarID']
+                    or any(item[k] != v for k, v in payload['identity'].items())
+                    or any(item['fields'][k] != v for k, v in payload['expected'].items())):
+                raise ConnectorError(409, 'changed')
+            del self.items[item_id]
+            return {'id': item_id, 'deleted': True}
         if item_id:
             item = self.items[item_id]
             if item['readOnly']:
@@ -131,6 +141,27 @@ class ConnectorTests(unittest.TestCase):
         self.assertTrue(item['completed'])
         self.assertEqual(item['title'], 'Changed from Palboo')
         self.assertEqual(self.native.writes, 3)
+
+    def test_checked_removal_requires_exact_current_identity_and_fields(self):
+        bindings = {'calendarId': LIST}
+        _, one = self.request('items', {'title': 'Delete this', 'list_id': LIST})
+        _, other = self.request('items', {'title': 'Keep this', 'list_id': LIST})
+        _, snapshot = self.request('sync', {'op': 'snapshot', 'bindings': bindings})
+        prior = next(row for row in snapshot['reminders'] if row['id'] == one['id'])
+        intent = {'taskId': 'test', 'action': 'deleteBoth', 'expected': prior, 'desired': prior['fields']}
+        request = {'op': 'write', 'bindings': {'calendarId': READ_ONLY}, 'intent': intent}
+        self.assertEqual(self.request('sync', request)[0], 409)
+        request['bindings'] = bindings
+        self.native.items[one['id']]['fields']['notes'] = 'Concurrent change'
+        self.assertEqual(self.request('sync', request)[0], 409)
+        self.assertIn(one['id'], self.native.items)
+        self.native.items[one['id']]['fields']['notes'] = prior['fields']['notes']
+        self.native.items[one['id']]['externalId'] = 'different'
+        self.assertEqual(self.request('sync', request)[0], 409)
+        self.native.items[one['id']]['externalId'] = prior['externalId']
+        self.assertEqual(self.request('sync', request), (200, {'id': one['id'], 'deleted': True}))
+        self.assertEqual(self.request('sync', request)[0], 404)
+        self.assertEqual(list(self.native.items), [other['id']])
 
     def test_lost_response_does_not_duplicate_either_clients_create(self):
         self.native.fail_after_create = True

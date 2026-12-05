@@ -38,8 +38,18 @@ private final class ReminderStore {
             return try await write(request)
         case "list-create":
             return try createList(request)
-        case "remove":
-            let item = try existing(request["id"] as? String)
+        case "remove", "remove-checked":
+            let id = request["id"] as? String
+            let item = try existing(id)
+            if operation == "remove-checked" {
+                guard request["calendarID"] is String,
+                    let identity = request["identity"] as? [String: Any],
+                    Set(identity.keys) == ["externalId", "marker"],
+                    let expected = request["expected"] as? [String: Any],
+                    Set(expected.keys) == ["title", "notes", "completed"]
+                else { throw StoreError(code: 400, message: "缺少删除所需的提醒事项快照") }
+                try validateBaseline(item, request: request, proposed: [:])
+            }
             guard item.calendar.allowsContentModifications, !item.hasRecurrenceRules else {
                 throw StoreError(code: 409, message: "只读列表或重复提醒无法删除")
             }
@@ -164,6 +174,23 @@ private final class ReminderStore {
         return title
     }
 
+    private func validateBaseline(_ item: EKReminder, request: [String: Any], proposed: [String: Any]) throws {
+        if let calendarID = request["calendarID"] as? String, item.calendar.calendarIdentifier != calendarID {
+            throw StoreError(code: 409, message: "提醒事项已移到另一列表")
+        }
+        let current = record(item)
+        if let identity = request["identity"] as? [String: Any],
+            !identity.allSatisfy({ (current[$0.key] as? NSObject)?.isEqual($0.value) == true })
+        { throw StoreError(code: 409, message: "提醒事项身份已变化，请重新同步") }
+        if let before = request["expected"] as? [String: Any], let actual = current["fields"] as? [String: Any],
+            !before.allSatisfy({ key, value in
+                (actual[key] as? NSObject)?.isEqual(value) == true
+                    || (proposed[key] != nil && (actual[key] as? NSObject)?.isEqual(proposed[key]) == true
+                        && request["strict"] as? Bool != true)
+            })
+        { throw StoreError(code: 409, message: "事项已被其他客户端修改，请重新读取") }
+    }
+
     private func write(_ request: [String: Any]) async throws -> [String: Any] {
         guard let fields = request["fields"] as? [String: Any], !fields.isEmpty || request["moveTo"] is String,
             Set(fields.keys).isSubset(of: ["title", "notes", "completed", "priority", "due", "url"])
@@ -173,20 +200,7 @@ private final class ReminderStore {
         let id = request["id"] as? String
         if let id {
             item = try existing(id)
-            if let calendarID = request["calendarID"] as? String, item.calendar.calendarIdentifier != calendarID {
-                throw StoreError(code: 409, message: "提醒事项已移到另一列表")
-            }
-            let current = record(item)
-            if let identity = request["identity"] as? [String: Any],
-                !identity.allSatisfy({ (current[$0.key] as? NSObject)?.isEqual($0.value) == true })
-            { throw StoreError(code: 409, message: "提醒事项身份已变化，请重新同步") }
-            if let before = request["expected"] as? [String: Any], let actual = current["fields"] as? [String: Any],
-                !before.allSatisfy({ key, value in
-                    (actual[key] as? NSObject)?.isEqual(value) == true
-                        || (fields[key] != nil && (actual[key] as? NSObject)?.isEqual(fields[key]) == true
-                            && request["strict"] as? Bool != true)
-                })
-            { throw StoreError(code: 409, message: "事项已被其他客户端修改，请重新读取") }
+            try validateBaseline(item, request: request, proposed: fields)
         } else {
             let list = try calendar(request["calendarID"] as? String)
             _ = try title(fields["title"])

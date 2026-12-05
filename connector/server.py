@@ -25,7 +25,7 @@ from .backend import (
 )
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_BUILD = 8
+CONNECTOR_BUILD = 9
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937
