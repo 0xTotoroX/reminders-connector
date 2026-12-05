@@ -1,6 +1,6 @@
 // [INPUT] Connector bundle with the Python service and explicit user setup actions.
 // [OUTPUT] Authorization and installation for the independent connector, with optional live section access.
-// [POS] GUI entry and EventKit worker entry share one signed application identity.
+// [POS] GUI starts setup; EventKit authorization runs in the independently launched connector.
 // [PROTOCOL] Keep connector/AGENTS.md in sync.
 import AppKit
 
@@ -34,7 +34,6 @@ private final class SetupWindow: NSObject, NSApplicationDelegate {
         status.stringValue = "正在检查本机提醒事项权限…"
         Task {
             do {
-                try await ConnectorStore.authorize()
                 let bundle = Bundle.main.bundleURL
                 let sectionsAuthorized = try await Task.detached { try Self.install(bundle) }.value
                 status.stringValue =
