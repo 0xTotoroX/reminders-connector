@@ -1,4 +1,4 @@
-"""Checked edits to Apple lists and sections through the signed connector worker."""
+"""Checked edits to Apple groups, lists and sections through the signed connector worker."""
 import json
 import sqlite3
 import time
@@ -7,7 +7,7 @@ import uuid
 from .backend import ConnectorError, field_dict, require_id
 
 
-ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'deleteList'}
+ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'deleteList', 'renameGroup'}
 MOVE_FIRST = '请先移出分区内的所有事项'
 UNCERTAIN = '保存结果尚未确认，请刷新'
 
@@ -26,6 +26,13 @@ def checked_request(body):
                 raise ConnectorError(400, '列表或分区标识无效') from None
         elif body.get(key) is not None:
             raise ConnectorError(400, '此操作无需分区标识')
+    if action == 'renameGroup':
+        try:
+            args['groupId'] = str(uuid.UUID(require_id(body.get('groupId'))))
+        except (ValueError, ConnectorError):
+            raise ConnectorError(400, '群组标识无效') from None
+    elif 'groupId' in body:
+        raise ConnectorError(400, '此操作无需群组标识')
     if 'targetGroupId' in body:
         if action != 'createList':
             raise ConnectorError(400, '仅新建列表可指定群组')
@@ -49,6 +56,7 @@ def layout_lists(service, args, identifier=None):
     if identifier and args['action'] == 'createList':
         ids.append(identifier)
     snapshot = service.native.request({'op': 'hierarchy-layout', 'listIDs': ids,
+                                       'groupId': args.get('groupId'),
                                        'sections': args['action'].endswith('Section')})
     # Both sources must have been read successfully. A fallback tree cannot prove absence.
     calendars = {c['id'].lower(): c for c in snapshot['calendars']}
@@ -70,12 +78,16 @@ def target(calendars, lists, args):
     calendar, node = calendars[key], lists[key]
     if not calendar['writable']:
         raise ConnectorError(409, '列表只读')
-    section = None
+    selected = node
+    if 'groupId' in args:
+        selected = node.get('selectedGroup')
+        if not selected or selected['id'].lower() != args['groupId']:
+            raise ConnectorError(409, '群组已移走或删除')
     if 'sectionId' in args:
-        section = next((s for s in node['sections'] if s['id'].lower() == args['sectionId']), None)
-        if section is None:
+        selected = next((s for s in node['sections'] if s['id'].lower() == args['sectionId']), None)
+        if selected is None:
             raise ConnectorError(409, '分区已移走或删除')
-    if 'expectedTitle' in args and (section or node)['name'] != args['expectedTitle']:
+    if 'expectedTitle' in args and selected['name'] != args['expectedTitle']:
         raise ConnectorError(409, '名称已变化，请刷新')
     return calendar, node
 
@@ -98,6 +110,11 @@ def readback(service, args, identifier, source, group, item_ids):
             node, cal = lists.get(args['listId']), calendars.get(args['listId'])
             if not node or not cal or cal['source'] != source:
                 continue
+            if action == 'renameGroup':
+                selected = node.get('selectedGroup')
+                if selected and selected['id'].lower() == identifier and selected['name'] == args['title']:
+                    return {'id': identifier}
+                continue
             section = next((s for s in node['sections'] if s['id'].lower() == identifier), None)
             if action == 'deleteSection':
                 if section is None and item_ids <= roster(service, cal['id']):
@@ -110,8 +127,9 @@ def readback(service, args, identifier, source, group, item_ids):
 def edit(service, args, context, create_id=None):
     action = args['action']
     calendar, node = context
-    identifier = create_id or args.get('sectionId') or args['listId']
-    source, group = calendar['source'], args.get('targetGroupId', node['parent_group_id'])
+    identifier = create_id or args.get('sectionId') or args.get('groupId') or args['listId']
+    source = calendar['source']
+    group = args.get('groupId', args.get('targetGroupId', node['parent_group_id']))
     item_ids = set()
     request = dict(args, op='hierarchy-write', calendarID=calendar['id'], groupId=group)
     if create_id:

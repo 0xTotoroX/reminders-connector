@@ -1,4 +1,4 @@
-"""Build 11 HTTP contract tests. All Apple objects and membership reads are fixtures."""
+"""Hierarchy HTTP contract tests. All Apple objects and membership reads are fixtures."""
 from copy import deepcopy
 from unittest import TestCase, mock
 import uuid
@@ -21,6 +21,7 @@ class HierarchyWorker:
             OTHER: self.node(OTHER, 'Other', 'account-b', None),
         }
         self.groups = {'account-a': {GROUP, EMPTY_GROUP}, 'account-b': {FOREIGN_GROUP}}
+        self.names = {GROUP: 'Project', EMPTY_GROUP: 'Project', FOREIGN_GROUP: 'Project'}
         self.items = {}
         self.lose_response = False
         self.drop_write = False
@@ -35,7 +36,11 @@ class HierarchyWorker:
     def request(self, req):
         op = req['op']
         if op == 'hierarchy-layout':
-            nodes = [n for n in self.lists.values() if n['id'].lower() in req['listIDs']]
+            nodes = [deepcopy(n) for n in self.lists.values() if n['id'].lower() in req['listIDs']]
+            group = req.get('groupId')
+            for node in nodes:
+                if group in self.groups[node['source']]:
+                    node['selectedGroup'] = {'id': group, 'name': self.names[group]}
             return deepcopy({'calendars': nodes, 'lists': nodes})
         parent = self.lists[req['calendarID']]
         if op == 'snapshot':
@@ -44,7 +49,9 @@ class HierarchyWorker:
         self.writes.append(deepcopy(req))
         if not self.drop_write:
             action = req['action']
-            if action == 'createList':
+            if action == 'renameGroup':
+                self.names[req['groupId']] = req['title']
+            elif action == 'createList':
                 i = req['newId'].upper()
                 group = req.get('targetGroupId', parent['parent_group_id'])
                 if group is not None and group not in self.groups[parent['source']]:
@@ -96,6 +103,22 @@ class HierarchyTests(ConnectorFixture, TestCase):
             self.assertEqual(self.edit('deleteSection', i, sectionId=sid, expectedTitle='S'), (200, section))
             self.assertEqual(self.edit('deleteList', i, expectedTitle='Changed'), (200, created))
         self.assertEqual(len(self.native.writes), 12)
+
+    def test_rename_group_checks_account_original_title_and_readback(self):
+        args = dict(expectedTitle='Project', title='Renamed', groupId=EMPTY_GROUP)
+        self.assertEqual(self.edit('renameGroup', READ_ONLY, **args)[0], 409)
+        self.assertEqual(self.edit('renameGroup', OTHER, **args)[0], 409)
+        self.assertEqual(self.edit('renameGroup', **{**args, 'groupId': 'invalid'})[0], 400)
+        self.assertFalse(self.native.writes)
+        self.assertEqual(self.edit('renameGroup', **args), (200, {'id': EMPTY_GROUP}))
+        self.assertEqual(self.native.names[GROUP], 'Project')
+        self.assertEqual(self.native.names[FOREIGN_GROUP], 'Project')
+        self.assertEqual(self.native.names[EMPTY_GROUP], 'Renamed')
+        self.assertEqual(self.edit('renameGroup', **args)[0], 409)
+        self.assertEqual(len(self.native.writes), 1)
+        self.native.drop_write = True
+        with mock.patch('connector.hierarchy_edits.time.sleep'):
+            self.assertEqual(self.edit('renameGroup', **{**args, 'groupId': GROUP})[0], 503)
 
     def test_empty_group_explicit_root_foreign_and_missing_group(self):
         for destination in [EMPTY_GROUP, None]:

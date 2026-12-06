@@ -1,5 +1,5 @@
 // [INPUT]: The connector's Reminders authorization and optional ReminderKit.
-// [OUTPUT]: Read-time list structure and ordering without opening the reminders database.
+// [OUTPUT]: List structure, ordering and checked group, list and section changes.
 // [POS]: Shared layout reader running inside the connector's signed EventKit worker.
 // [PROTOCOL]: Keep connector/AGENTS.md in sync.
 #import "ReminderLayout.h"
@@ -75,9 +75,19 @@ BOOL VolairRemoveEmptySection(NSString *listID, NSString *sectionID, NSArray<NSS
     return NO;
 }
 
+static id groupInAccount(id account, NSString *identifier) {
+    NSError *error = nil;
+    NSArray *groups = [[account groupContext] fetchGroupsWithError:&error];
+    if (!groups || error) fail(@"无法核对目标群组");
+    for (id group in groups) {
+        if ([totoroUUID([group remObjectID]) isEqual:identifier]) return group;
+    }
+    return nil;
+}
+
 // A hierarchy edit only needs the selected lists. Other accounts (including local ones)
 // need not support iCloud ordering or expose section metadata for list-only operations.
-NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, BOOL withSections) {
+NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, BOOL withSections, NSString *groupID) {
     if (!loadReminderKit()) return nil;
     @try {
         REMStore *store = [NSClassFromString(@"REMStore") new];
@@ -92,6 +102,10 @@ NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, B
             for (id list in lists) {
                 if (![identifiers containsObject:totoroUUID([list remObjectID])] || [[list storage] isGroup]) continue;
                 NSMutableDictionary *node = totoroListNode(list);
+                if (groupID) {
+                    id group = groupInAccount(account, groupID);
+                    if (group) node[@"selectedGroup"] = totoroListNode(group);
+                }
                 if (withSections) node[@"sections"] = totoroSections(store, list);
                 [result addObject:node];
             }
@@ -132,6 +146,15 @@ static NSString *stageHierarchyChange(NSDictionary *req, REMStore *store, id acc
     NSError *error = nil;
     id storage = [list storage];
     if ([storage isGroup]) return @"请选择普通列表";
+    if ([action isEqual:@"renameGroup"]) {
+        id group = groupInAccount(account, req[@"groupId"]);
+        if (!group) return @"目标群组不在同一账户或已删除";
+        if (![[[group storage] name] isEqual:req[@"expectedTitle"]]) return @"名称已变化，请刷新";
+        id change = [save updateList:group];
+        if (!change) return @"群组暂不可编辑";
+        [change setName:req[@"title"]];
+        return nil;
+    }
     if ([action hasSuffix:@"List"]) {
         if ([action isEqual:@"createList"]) {
             id parent = [storage parentListID];
@@ -141,14 +164,7 @@ static NSString *stageHierarchyChange(NSDictionary *req, REMStore *store, id acc
             } else {
                 parent = nil;
                 if (req[@"targetGroupId"] != NSNull.null) {
-                    NSArray *groups = [[account groupContext] fetchGroupsWithError:&error];
-                    if (!groups || error) return @"无法核对目标群组";
-                    for (id group in groups) {
-                        if ([totoroUUID([group remObjectID]) isEqual:req[@"targetGroupId"]]) {
-                            parent = [group remObjectID];
-                            break;
-                        }
-                    }
+                    parent = [groupInAccount(account, req[@"targetGroupId"]) remObjectID];
                     if (!parent) return @"目标群组不在同一账户或已删除";
                 }
             }
