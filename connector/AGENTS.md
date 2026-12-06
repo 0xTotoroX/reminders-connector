@@ -7,6 +7,7 @@
 | `native/Setup.swift`、`native/Store.swift` | 用户授权、原始事项身份、部分字段写入与系统回读 |
 | `native/ReminderLayout.h`、`native/ReminderLayout.m` | 在同一授权进程中读取 macOS 提供的实时 iCloud 群组、清单、分区名称与顺序 |
 | `server.py`、`backend.py` | 受配对保护的本机服务、写前核对、去重与数据投影 |
+| `hierarchy_edits.py`、`test_hierarchy_edits.py` | 按稳定身份编辑列表及分区，创建回执持久化，验证回读、目标群组及删除保护 |
 | `hierarchy/` | 层级助手补丁、分区只读助手、系统层级回退和第三方许可 |
 | `installer.py`、`build.py` | 安装独立后台、可选目录授权、恢复、签名与 Volair 随包所需的双架构运行时 |
 | `client.py`、`cli.py`、`../bin/rem` | 同一连接器的终端入口 |
@@ -15,5 +16,7 @@
 Palboo 本地删除由看板持有远端身份，显式双端删除从 build 9 使用 `deleteBoth`，写前在同一 EventKit 助手核对原列表、身份与同步字段；原有本地移除继续只写本地。创建结果不明时，保留原请求标识和待确认结果。修改接口时核对两端、CLI 及 [安装说明](README.md)。
 
 build 10 提供 verifiedDeletions 与 pruneEmptySection。仅返回请求范围内有 Apple 删除标记的身份对。清理前实时回读分区与成员，并在可写原列表核对事项集合。
+
+build 11 的 `editHierarchy` 在同一登录服务串行处理。原生助手写前核对当前账户、父列表、名称与可写性。新列表与群组一次保存；分区仅删除分区对象。创建预留 UUID，回执丢失后仅回读该 UUID。接口字段与群组的三种选择见[安装说明](README.md)。
 
 实时排序使用系统回读的列表和事项标识。系统未提供排序时保留原层级回退。内置连接器由用户点「连接」后，以独立签名身份请求提醒事项权限并安装后台。安装窗口可请求单独授权分区读取助手，只读范围为提醒事项的 Stores 目录。只读书签保存在该助手的本机沙盒，后台重启后可重新打开。取消或权限失效时仍可读写待办，并按实际读取结果标注分区归属是否实时。

@@ -1,0 +1,173 @@
+"""Checked edits to Apple lists and sections through the signed connector worker."""
+import json
+import sqlite3
+import time
+import uuid
+
+from .backend import ConnectorError, field_dict, require_id
+
+
+ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'deleteList'}
+MOVE_FIRST = '请先移出分区内的所有事项'
+UNCERTAIN = '保存结果尚未确认，请刷新'
+
+
+def checked_request(body):
+    action = body.get('action')
+    if not isinstance(action, str) or action not in ACTIONS:
+        raise ConnectorError(400, '未知的层级操作')
+    args = {'action': action}
+    for key in ('listId', 'sectionId'):
+        required = key == 'listId' or action in {'renameSection', 'deleteSection'}
+        if required:
+            try:
+                args[key] = str(uuid.UUID(require_id(body.get(key))))
+            except (ValueError, ConnectorError):
+                raise ConnectorError(400, '列表或分区标识无效') from None
+        elif body.get(key) is not None:
+            raise ConnectorError(400, '此操作无需分区标识')
+    if 'targetGroupId' in body:
+        if action != 'createList':
+            raise ConnectorError(400, '仅新建列表可指定群组')
+        group = body['targetGroupId']
+        try:
+            args['targetGroupId'] = None if group is None else str(uuid.UUID(require_id(group)))
+        except (ValueError, ConnectorError):
+            raise ConnectorError(400, '群组标识无效') from None
+    for key, required in [('title', not action.startswith('delete')),
+                          ('expectedTitle', not action.startswith('create'))]:
+        if required:
+            value = body.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value.encode()) > 4096:
+                raise ConnectorError(400, '请提供有效的名称')
+            args[key] = value
+    return args
+
+
+def layout_lists(service, args, identifier=None):
+    ids = [args['listId']]
+    if identifier and args['action'] == 'createList':
+        ids.append(identifier)
+    snapshot = service.native.request({'op': 'hierarchy-layout', 'listIDs': ids,
+                                       'sections': args['action'].endswith('Section')})
+    # Both sources must have been read successfully. A fallback tree cannot prove absence.
+    calendars = {c['id'].lower(): c for c in snapshot['calendars']}
+    lists = {row['id'].lower(): row for row in snapshot['lists']}
+    return calendars, lists
+
+
+def roster(service, calendar_id):
+    state = service.native.request({'op': 'snapshot', 'calendarID': calendar_id})
+    if not any(c['id'] == calendar_id and c['writable'] for c in state['calendars']):
+        raise ConnectorError(409, '列表已失效或只读')
+    return {r['id'].lower() for r in state['reminders']}
+
+
+def target(calendars, lists, args):
+    key = args['listId']
+    if key not in calendars or key not in lists:
+        raise ConnectorError(409, '列表或所属群组不可用')
+    calendar, node = calendars[key], lists[key]
+    if not calendar['writable']:
+        raise ConnectorError(409, '列表只读')
+    section = None
+    if 'sectionId' in args:
+        section = next((s for s in node['sections'] if s['id'].lower() == args['sectionId']), None)
+        if section is None:
+            raise ConnectorError(409, '分区已移走或删除')
+    if 'expectedTitle' in args and (section or node)['name'] != args['expectedTitle']:
+        raise ConnectorError(409, '名称已变化，请刷新')
+    return calendar, node
+
+
+def readback(service, args, identifier, source, group, item_ids):
+    action = args['action']
+    for attempt in range(4):
+        if attempt:
+            time.sleep(0.12 * attempt)
+        calendars, lists = layout_lists(service, args, identifier)
+        if action.endswith('List'):
+            node, cal = lists.get(identifier), calendars.get(identifier)
+            if action == 'deleteList':
+                if node is None and cal is None:
+                    return {'id': args['listId'].upper()}
+            elif (node and cal and cal['source'] == source and node['parent_group_id'] == group
+                  and node['name'] == cal['title'] == args['title']):
+                return {'id': cal['id']}
+        else:
+            node, cal = lists.get(args['listId']), calendars.get(args['listId'])
+            if not node or not cal or cal['source'] != source:
+                continue
+            section = next((s for s in node['sections'] if s['id'].lower() == identifier), None)
+            if action == 'deleteSection':
+                if section is None and item_ids <= roster(service, cal['id']):
+                    return {'id': identifier}
+            elif section and section['name'] == args['title']:
+                return {'id': identifier}
+    raise ConnectorError(503, UNCERTAIN)
+
+
+def edit(service, args, context, create_id=None):
+    action = args['action']
+    calendar, node = context
+    identifier = create_id or args.get('sectionId') or args['listId']
+    source, group = calendar['source'], args.get('targetGroupId', node['parent_group_id'])
+    item_ids = set()
+    request = dict(args, op='hierarchy-write', calendarID=calendar['id'], groupId=group)
+    if create_id:
+        request['newId'] = create_id
+    if action in {'deleteSection', 'deleteList'}:
+        item_ids = roster(service, calendar['id'])
+        if action == 'deleteList' and item_ids:
+            raise ConnectorError(409, '列表含有事项，无法删除')
+        if action == 'deleteSection' and item_ids:
+            try:
+                memberships = service.hierarchy.call('live-memberships')['memberships'][args['listId']]
+            except (ConnectorError, KeyError):
+                raise ConnectorError(409, '无法确认分区为空，请先移出事项') from None
+            if args['sectionId'] in memberships.values():
+                raise ConnectorError(409, MOVE_FIRST)
+        request['itemIDs'] = sorted(item_ids)
+    service.native.request(request)
+    try:
+        return readback(service, args, identifier, source, group, item_ids)
+    except ConnectorError:
+        # The worker already saved; never release a creation receipt on a readback failure.
+        raise ConnectorError(503, UNCERTAIN) from None
+
+
+def edit_hierarchy(service, body):
+    args = checked_request(field_dict(body))
+    if not args['action'].startswith('create'):
+        return edit(service, args, target(*layout_lists(service, args), args))
+    try:
+        key = require_id(body.get('requestId'))
+    except ConnectorError:
+        raise ConnectorError(400, '缺少有效的创建请求标识') from None
+    signature = json.dumps(args, sort_keys=True)
+    with sqlite3.connect(service.database) as db:
+        row = db.execute('SELECT request, object_id, result, source, group_id FROM hierarchy_creates WHERE id=?', (key,)).fetchone()
+        if row:
+            if row[0] != signature:
+                raise ConnectorError(409, '创建标识已用于其他请求')
+            if row[2]:
+                return json.loads(row[2])
+            # Recover the reserved UUID in its original destination, even after the reference moves.
+            result = readback(service, args, row[1], row[3], row[4], set())
+        else:
+            context = target(*layout_lists(service, args), args)
+            calendar, node = context
+            group = args.get('targetGroupId', node['parent_group_id'])
+            identifier = str(uuid.uuid4())
+            db.execute('INSERT INTO hierarchy_creates (id, request, object_id, source, group_id) '
+                       'VALUES (?, ?, ?, ?, ?)', (key, signature, identifier, calendar['source'], group))
+            db.commit()
+            try:
+                result = edit(service, args, context, identifier)
+            except ConnectorError as error:
+                if error.status < 500:
+                    db.execute('DELETE FROM hierarchy_creates WHERE id=?', (key,))
+                    db.commit()
+                raise
+        db.execute('UPDATE hierarchy_creates SET result=? WHERE id=?', (json.dumps(result), key))
+        return result

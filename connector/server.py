@@ -23,9 +23,10 @@ from .backend import (
     ConnectorError, EventKit, Hierarchy, SUPPORT, board_request, field_dict,
     project_tree, public_item, require_id, write_private,
 )
+from .hierarchy_edits import edit_hierarchy
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_BUILD = 10
+CONNECTOR_BUILD = 11
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937
@@ -46,6 +47,8 @@ class Connector(ThreadingHTTPServer):
         self.database = database
         with sqlite3.connect(database) as db:
             db.execute('CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, request TEXT NOT NULL, result TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS hierarchy_creates '
+                       '(id TEXT PRIMARY KEY, request TEXT NOT NULL, object_id TEXT NOT NULL, result TEXT, source TEXT NOT NULL, group_id TEXT)')
         os.chmod(database, 0o600)
 
     def tree(self, include_completed, group):
@@ -125,6 +128,8 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.serial:
             if self.command == 'POST' and path == '/api/reminders/sync':
                 body = self.body()
+                if body.get('op') == 'editHierarchy':
+                    return edit_hierarchy(self.server, body)
                 if body.get('op') == 'verifiedDeletions':
                     requested = body.get('pairs', [])
                     if not isinstance(requested, list) or any(not isinstance(pair, list) or len(pair) != 2
