@@ -26,6 +26,7 @@ from .backend import (
 from .hierarchy_edits import edit_hierarchy
 
 CONNECTOR_ID = 'reminders-connector'
+CONNECTOR_VERSION = '1.0.0'
 CONNECTOR_BUILD = 13
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
@@ -117,6 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             status = self.server.native.request({'op': 'status'})
             return {
                 'ok': True, 'service': CONNECTOR_ID, 'protocolVersion': PROTOCOL_VERSION,
+                'connectorVersion': CONNECTOR_VERSION,
                 'connectorBuild': CONNECTOR_BUILD, 'remindersAuthorized': status['authorized'],
             }
         token = self.headers.get('Authorization', '')

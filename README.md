@@ -8,6 +8,14 @@ Reminders Connector 负责 macOS 上 Apple 提醒事项的访问和同步。Palb
 
 安装器检查已有签名应用和运行服务的构建号。已有同版本或更新的健康服务时复用。升级使用原应用身份、登录服务、连接记录和回执。启动或读取验证失败时还原旧版。连接器可以通过自己发布的签名 ZIP 单独更新。
 
+## 版本
+
+面向用户的版本与 Git 标签使用语义化版本。例如 `1.0.0` 与 `v1.0.0`。兼容修复递增补丁号，兼容功能递增次版本号，破坏接口兼容性的更新递增主版本号。接口版本由健康检查的 `protocolVersion` 单独声明。
+
+内部构建号始终递增，安装器按它判定升级顺序。首次独立发行是 `1.0.0`，沿用此前序列递增至构建号 13。已发布版本的 ZIP 与校验值固定，后续更新创建新版本。版本号与构建号均可从健康检查读取。
+
+发行 ZIP 保留现有签名身份以复用授权。首个发行包有 Apple Development 签名，未经过 Apple 公证。
+
 ## 构建与交付
 
 在 macOS 14 以上准备经过核验的 arm64 与 x86_64 Python 独立运行时、双架构的签名层级助手和同一 Apple 签名身份。层级助手源码、固定的上游修订和签名要求见[构建及接口说明](connector/README.md#构建)。
@@ -21,7 +29,7 @@ python3 -B -m connector.build \
   --output dist/RemindersConnector.zip
 ```
 
-构建并验证签名后，ZIP 旁生成 `RemindersConnector.json`，记录构建号与 SHA-256。独立交付时保存本次源码修订、ZIP 和记录。把同一个 ZIP 和记录交给两个应用。应用的发布锁应与记录一致。日常本机构建可以从同级 `reminders-connector/dist` 读取，隔离工作区和发行构建可通过 `REMINDERS_CONNECTOR_ARCHIVE` 指定同一个 ZIP。两款应用在打包前验签并核对发布锁。
+构建并验证签名后，ZIP 旁生成 `RemindersConnector.json`，记录版本、构建号与 SHA-256。独立交付时保存本次源码修订、ZIP 和记录。把同一个 ZIP 和记录交给两个应用。应用的发布锁应与记录一致。日常本机构建可以从同级 `reminders-connector/dist` 读取，隔离工作区和发行构建可通过 `REMINDERS_CONNECTOR_ARCHIVE` 指定同一个 ZIP。两款应用在打包前验签并核对发布锁。
 
 已具备经过审核的旧版双架构连接器时，可从它的 `Contents/Resources/engine` 取得相同架构的 Python 运行时和签名层级助手作为构建输入。验证其应用签名，并保留运行时及助手的许可证。
 

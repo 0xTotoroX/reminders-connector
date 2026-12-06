@@ -23,7 +23,7 @@ class InstallationTests(unittest.TestCase):
         self.source = self.root / 'source.app'
         self.write_app(self.source, installer.CONNECTOR_BUILD)
         self.signature = self.enterContext(patch.object(installer.subprocess, 'run'))
-        self.signature.return_value.stderr = 'designated => identifier "fixture"'
+        self.signature.return_value.stdout = 'designated => identifier "fixture"'
         self.consent = self.enterContext(patch.object(installer, 'authorize_app'))
         self.health = self.enterContext(patch.object(installer, 'health'))
         self.launch = self.enterContext(patch.object(installer, 'launch'))
@@ -71,7 +71,7 @@ class InstallationTests(unittest.TestCase):
                 self.write_app(Path(command[-1]), installer.CONNECTOR_BUILD)
             if '--test-requirement' in command:
                 raise subprocess.CalledProcessError(1, command)
-            return subprocess.CompletedProcess(command, 0, stderr='designated => identifier "fixture"')
+            return subprocess.CompletedProcess(command, 0, stdout='designated => identifier "fixture"')
         self.signature.side_effect = sign
         with self.assertRaises(subprocess.CalledProcessError):
             installer.install(self.source, self.directory, self.discovery)
