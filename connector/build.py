@@ -1,6 +1,6 @@
 """[INPUT] Pinned Python archive or audited local runtimes and an optional signed hierarchy helper.
 [OUTPUT] Signed macOS Reminders Connector ZIP, with optional dual-architecture runtime.
-[POS] Builds the independent service that Volair can carry in its application bundle.
+[POS] Builds the independent service that Palboo and Volair can carry in its application bundle.
 [PROTOCOL] Keep connector/AGENTS.md in sync.
 """
 import argparse
@@ -11,6 +11,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+
 
 from .server import CONNECTOR_BUILD
 
@@ -24,8 +25,20 @@ def run(*args, **kwargs):
 def copy_runtime(source, destination, licenses):
     if not (source / 'bin/python3').is_file():
         raise ValueError('Python 运行时缺少解释器')
-    shutil.copytree(source, destination, symlinks=True)
+    shutil.copytree(source, destination, symlinks=True,
+                    ignore=shutil.ignore_patterns('venv', '__pycache__', '*.pyc'))
+    python = destination / 'bin/python3'
+    if python.is_symlink():
+        # Keep embedded interpreters as ordinary sealed files on both hosts.
+        target = python.resolve(strict=True)
+        if not target.is_relative_to(destination.resolve()):
+            raise ValueError('Python 运行时解释器必须位于包内')
+        python.unlink()
+        shutil.copy2(target, python)
     source_licenses = source.parent / 'licenses'
+    architecture_licenses = source_licenses / destination.name.removeprefix('runtime-')
+    if architecture_licenses.is_dir():
+        source_licenses = architecture_licenses
     if source_licenses.is_dir():
         shutil.copytree(source_licenses, licenses)
 
@@ -94,6 +107,8 @@ def assemble(args, app):
     package = engine / 'connector'
     hierarchy = package / 'hierarchy'
     hierarchy.mkdir(parents=True)
+    license_path = engine / 'RemindersConnector-LICENSE.txt'
+    shutil.copy2(ROOT.parent / 'LICENSE', license_path)
     for name in ('__init__', 'backend', 'hierarchy_edits', 'server', 'installer', 'cli', 'client'):
         shutil.copy2(ROOT / (name + '.py'), package)
     for name in ('apple_reminders_edit.py', 'apple_reminders_tree.py', 'RemCTL-LICENSE.txt'):
@@ -142,7 +157,7 @@ def main():
     runtimes.add_argument('--python-archive', type=Path)
     runtimes.add_argument('--runtime', type=Path, help='已审核本机 Python 运行时目录，用于开发验收')
     parser.add_argument('--intel-runtime', type=Path,
-                        help='与 Apple 芯片的 --runtime 配合，生成 Volair 内置的双架构连接器')
+                        help='与 Apple 芯片的 --runtime 配合，生成共享双架构连接器')
     parser.add_argument('--sha256')
     parser.add_argument('--hierarchy-app', type=Path)
     parser.add_argument('--output', required=True, type=Path)
@@ -158,6 +173,10 @@ def main():
         archive = Path(scratch) / 'connector.zip'
         run('/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', app, archive)
         archive.replace(output)
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    output.with_suffix('.json').write_text(
+        json.dumps({'build': CONNECTOR_BUILD, 'sha256': digest}, indent=2) + '\n'
+    )
     print(output)
 
 

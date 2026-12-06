@@ -17,5 +17,5 @@ if [[ -f "$engine/connector/reminders.py" && -x "$engine/runtime/bin/python3" ]]
     cd "$engine"
     exec ./runtime/bin/python3 -E -s -B -m connector.reminders "$@"
 fi
-printf '%s\n' '请先安装并打开 Volair 的提醒事项连接器。' >&2
+printf '%s\n' '请先安装并打开提醒事项连接器。' >&2
 exit 1

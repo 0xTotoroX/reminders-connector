@@ -18,9 +18,10 @@ import tempfile
 import time
 
 from .backend import ConnectorError, DISCOVERY, EventKit, Hierarchy, write_private
-from .server import CONNECTOR_BUILD, CONNECTOR_ID, DATA, HOST, PORT
+from .server import CONNECTOR_BUILD, CONNECTOR_ID, DATA, HOST, PORT, PROTOCOL_VERSION
 
 LABEL = 'local.reminders-connector.service'
+APP_ID = 'local.reminders-connector.app'
 
 
 def launch(*arguments, check=True):
@@ -55,8 +56,8 @@ def settings(app, directory, port):
     }
 
 
-def health(target, directory, port):
-    deadline = time.monotonic() + 45
+def health(target, directory, port, build, *, wait=45):
+    deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         state = launch('print', target, check=False)
         pid = re.search(r'^\s*pid = (\d+)\s*$', state.stdout, re.M)
@@ -69,7 +70,9 @@ def health(target, directory, port):
             connection.request('GET', '/api/health')
             response = connection.getresponse()
             facts = json.load(response)
-            if response.status != 200 or facts.get('service') != CONNECTOR_ID or facts.get('connectorBuild') != CONNECTOR_BUILD:
+            if (response.status != 200 or facts.get('service') != CONNECTOR_ID
+                    or facts.get('connectorBuild') != build
+                    or facts.get('protocolVersion') != PROTOCOL_VERSION):
                 raise ValueError('连接器版本未就绪')
             if not facts.get('remindersAuthorized'):
                 raise PermissionError('服务未获得提醒事项权限')
@@ -86,9 +89,27 @@ def health(target, directory, port):
     raise RuntimeError('连接器启动后未能确认 Apple 提醒事项的读取权限')
 
 
-def install(source, directory=DATA, discovery=DISCOVERY):
-    if not EventKit(source).request({'op': 'status'}).get('authorized'):
-        raise RuntimeError('安装前需允许访问提醒事项')
+def bundle_build(app):
+    if app.is_symlink():
+        raise RuntimeError('连接器安装路径指向其他应用')
+    with (app / 'Contents/Info.plist').open('rb') as handle:
+        metadata = plistlib.load(handle)
+    build = metadata.get('CFBundleVersion')
+    if metadata.get('CFBundleIdentifier') != APP_ID or not re.fullmatch(r'[1-9][0-9]*', str(build)):
+        raise RuntimeError('连接器身份或构建号无效')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+    return int(build)
+
+
+def authorize_app(app, allow_prompt):
+    op = 'authorize' if allow_prompt else 'status'
+    if not EventKit(app).request({'op': op}).get('authorized'):
+        raise RuntimeError('请允许连接器访问 Apple 提醒事项。')
+
+
+def install(source, directory=DATA, discovery=DISCOVERY, *, allow_prompt=False):
+    if bundle_build(source) != CONNECTOR_BUILD:
+        raise RuntimeError('安装器和连接器构建号不一致')
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     discovery.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     definition = Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')
@@ -115,12 +136,32 @@ def install(source, directory=DATA, discovery=DISCOVERY):
             raise RuntimeError('连接发现记录已指向另一个服务')
         if discovery.exists() and not discovery.is_symlink():
             raise RuntimeError('连接发现记录需要人工核对')
+        installed_build = bundle_build(app) if app.exists() or app.is_symlink() else 0
+        if installed_build and installed_build >= CONNECTOR_BUILD:
+            authorize_app(app, allow_prompt)
+            if old.returncode == 0:
+                health(target, directory, port, installed_build, wait=8)
+                return app
+            if installed_build > CONNECTOR_BUILD:
+                raise RuntimeError(f'已安装更新的提醒事项连接器（构建号 {installed_build}），请打开该版本恢复连接。')
+        authorize_app(source, allow_prompt)
         saved_runtime = [item.read_bytes() if item.is_file() else None for item in live_files]
         with tempfile.TemporaryDirectory(prefix='.connector-update-', dir=directory) as stage:
             stash = Path(stage) / 'previous.app'
             prepared = Path(stage) / 'next.app'
             subprocess.run(['/usr/bin/ditto', str(source), str(prepared)], check=True)
-            subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(prepared)], check=True)
+            if bundle_build(prepared) != CONNECTOR_BUILD:
+                raise RuntimeError('准备安装的连接器构建号已变化')
+            if installed_build:
+                described = subprocess.run(
+                    ['/usr/bin/codesign', '-d', '-r-', str(app)], capture_output=True, text=True, check=True
+                )
+                requirement = next((line.removeprefix('designated => ') for line in described.stderr.splitlines()
+                                    if line.startswith('designated => ')), '')
+                if not requirement:
+                    raise RuntimeError('无法核对已安装连接器的签名身份')
+                subprocess.run(['/usr/bin/codesign', '--verify', '--test-requirement', '=' + requirement,
+                                str(prepared)], check=True)
             stopped = promoted = wrote_definition = started = False
             try:
                 if old.returncode == 0:
@@ -137,7 +178,7 @@ def install(source, directory=DATA, discovery=DISCOVERY):
                 wrote_definition = True
                 launch('bootstrap', domain, str(definition))
                 started = True
-                health(target, directory, port)
+                health(target, directory, port, CONNECTOR_BUILD)
                 link = Path(stage) / 'discovery'
                 link.symlink_to(live_files[0])
                 link.replace(discovery)
@@ -166,15 +207,12 @@ def install(source, directory=DATA, discovery=DISCOVERY):
 
 
 def configure(source):
-    # Launch Services attributes Reminders access differently inside Volair.
-    # Request it from the standalone application identity used by the service.
-    with tempfile.TemporaryDirectory(prefix='volair-reminders-setup-') as temporary:
+    # Ensure Launch Services attributes consent to the standalone connector,
+    # even when setup was launched from a client application's embedded copy.
+    with tempfile.TemporaryDirectory(prefix='reminders-setup-') as temporary:
         standalone = Path(temporary) / 'Reminders Connector.app'
         subprocess.run(['/usr/bin/ditto', str(source), str(standalone)], check=True)
-        subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(standalone)], check=True)
-        if not EventKit(standalone).request({'op': 'authorize'}).get('authorized'):
-            raise RuntimeError('请允许连接器访问 Apple 提醒事项。')
-        app = install(standalone)
+        app = install(standalone, allow_prompt=True)
     hierarchy = app / 'Contents/Resources/engine/connector/hierarchy/apple_reminders_edit.py'
     try:
         return Hierarchy(hierarchy).call('authorize-section-folder', timeout=130).get('authorized') is True
