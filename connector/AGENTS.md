@@ -7,7 +7,7 @@
 | `native/Setup.swift`、`native/Store.swift` | 用户授权、原始事项身份、部分字段写入与系统回读 |
 | `native/ReminderLayout.h`、`native/ReminderLayout.m` | 在同一授权进程中读取 macOS 提供的实时 iCloud 群组、清单、分区名称与顺序 |
 | `server.py`、`backend.py` | 受配对保护的本机服务、写前核对、去重与数据投影 |
-| `hierarchy_edits.py`、`test_hierarchy_edits.py` | 按稳定身份编辑列表及分区，创建回执持久化，验证回读、目标群组及删除保护 |
+| `hierarchy_edits.py`、`test_hierarchy_edits.py` | 按稳定身份编辑群组名称、列表及分区，创建回执持久化，验证回读、目标群组及删除保护 |
 | `hierarchy/` | 层级助手补丁、分区只读助手、系统层级回退和第三方许可 |
 | `installer.py`、`build.py` | 安装独立后台、可选目录授权、恢复、签名与 Volair 随包所需的双架构运行时 |
 | `client.py`、`cli.py`、`../bin/rem` | 同一连接器的终端入口 |

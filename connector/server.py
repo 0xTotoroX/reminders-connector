@@ -26,7 +26,7 @@ from .backend import (
 from .hierarchy_edits import edit_hierarchy
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_BUILD = 11
+CONNECTOR_BUILD = 12
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937

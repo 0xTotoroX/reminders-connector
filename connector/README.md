@@ -22,6 +22,7 @@
 | `createSection` | `title`、`requestId` |
 | `renameSection` | `sectionId`、`expectedTitle`、`title` |
 | `deleteSection` | `sectionId`、`expectedTitle` |
+| `renameGroup`（build 12 起） | `groupId`、`expectedTitle`、`title`，`listId` 为同账户可写参考列表 |
 
 新列表省略 `targetGroupId` 时沿用参考列表的群组，显式传 `null` 时放在账户顶层。传群组 UUID 时可选该账户的任意现有群组，包括空群组。名称在原位置按原值核对，保存后按 ID 回读，成功返回 `{"id":"…"}`。同一创建请求重试使用原 `requestId`。
 

@@ -34,7 +34,8 @@ private final class ReminderStore {
             )
         case "hierarchy-layout":
             guard let ids = request["listIDs"] as? [String],
-                let lists = VolairReadEditLists(ids, request["sections"] as? Bool == true)
+                let lists = VolairReadEditLists(ids, request["sections"] as? Bool == true,
+                                                request["groupId"] as? String)
             else { throw StoreError(code: 503, message: "无法读取实时列表层级") }
             let selected = calendars().filter { ids.contains($0.calendarIdentifier.lowercased()) }
             return ["calendars": selected.map(calendarInfo), "lists": lists]
