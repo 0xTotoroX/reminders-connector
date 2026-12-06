@@ -156,7 +156,7 @@ def install(source, directory=DATA, discovery=DISCOVERY, *, allow_prompt=False):
                 described = subprocess.run(
                     ['/usr/bin/codesign', '-d', '-r-', str(app)], capture_output=True, text=True, check=True
                 )
-                requirement = next((line.removeprefix('designated => ') for line in described.stderr.splitlines()
+                requirement = next((line.removeprefix('designated => ') for line in described.stdout.splitlines()
                                     if line.startswith('designated => ')), '')
                 if not requirement:
                     raise RuntimeError('无法核对已安装连接器的签名身份')

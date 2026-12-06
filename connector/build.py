@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 
-from .server import CONNECTOR_BUILD
+from .server import CONNECTOR_BUILD, CONNECTOR_VERSION
 
 ROOT = Path(__file__).resolve().parent
 
@@ -90,7 +90,7 @@ def build_section_reader(hierarchy, sign):
         'CFBundleIdentifier': 'app.volair.reminders-section-reader',
         'CFBundleName': 'Reminders Section Reader', 'CFBundleDisplayName': '提醒事项分区读取助手',
         'CFBundleExecutable': name, 'CFBundlePackageType': 'APPL',
-        'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': '1.0',
+        'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': CONNECTOR_VERSION,
         'LSMinimumSystemVersion': '14.0', 'LSUIElement': True,
     }
     (contents / 'Info.plist').write_bytes(plistlib.dumps(profile))
@@ -125,7 +125,7 @@ def assemble(args, app):
         'CFBundleIdentifier': 'local.reminders-connector.app',
         'CFBundleName': 'Reminders Connector', 'CFBundleDisplayName': '提醒事项连接器',
         'CFBundleExecutable': 'RemindersConnector', 'CFBundlePackageType': 'APPL',
-        'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': '1.0',
+        'CFBundleVersion': str(CONNECTOR_BUILD), 'CFBundleShortVersionString': CONNECTOR_VERSION,
         'LSMinimumSystemVersion': '14.0', 'LSUIElement': True,
         'NSRemindersFullAccessUsageDescription': '允许连接器在这台 Mac 上读取和编辑你的 Apple 提醒事项。',
     }
@@ -175,7 +175,7 @@ def main():
         archive.replace(output)
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
     output.with_suffix('.json').write_text(
-        json.dumps({'build': CONNECTOR_BUILD, 'sha256': digest}, indent=2) + '\n'
+        json.dumps({'version': CONNECTOR_VERSION, 'build': CONNECTOR_BUILD, 'sha256': digest}, indent=2) + '\n'
     )
     print(output)
 
