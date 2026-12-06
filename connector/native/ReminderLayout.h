@@ -8,3 +8,9 @@ NSData *_Nullable VolairReadReminderLayout(void);
 // Removes the section object only after confirming the parent and unchanged list roster.
 BOOL VolairRemoveEmptySection(NSString *_Nonnull listID, NSString *_Nonnull sectionID,
                               NSArray<NSString *> *_Nonnull itemIDs);
+
+NSArray<NSDictionary *> *_Nullable VolairReadEditLists(NSArray<NSString *> *_Nonnull identifiers, BOOL withSections);
+
+// Performs one checked list/section change. Returns a display-safe error or nil after saving.
+NSString *_Nullable VolairEditReminderHierarchy(NSDictionary<NSString *, id> *_Nonnull request,
+                                               NSInteger *_Nonnull status);

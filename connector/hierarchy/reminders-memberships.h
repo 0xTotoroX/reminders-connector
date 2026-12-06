@@ -10,8 +10,8 @@ static void totoroReadMemberships(NSURL *file, NSMutableDictionary *memberships)
     const char *query =
         "SELECT lower(l.ZCKIDENTIFIER), lower(json_extract(m.value,'$.memberID')), "
         "lower(json_extract(m.value,'$.groupID')), COALESCE(json_extract(m.value,'$.isObsolete'),0) "
-        "FROM ZREMCDBASELIST AS l, "
-        "json_each(CAST(l.ZMEMBERSHIPSOFREMINDERSINSECTIONSASDATA AS TEXT),'$.memberships') AS m "
+        "FROM ZREMCDBASELIST AS l LEFT JOIN "
+        "json_each(CAST(l.ZMEMBERSHIPSOFREMINDERSINSECTIONSASDATA AS TEXT),'$.memberships') AS m ON 1 "
         "WHERE l.ZISGROUP=0 AND l.ZMARKEDFORDELETION=0 "
         "ORDER BY l.Z_PK, COALESCE(json_extract(m.value,'$.modifiedOn'),0), m.key";
     sqlite3 *db = NULL;
@@ -26,13 +26,15 @@ static void totoroReadMemberships(NSURL *file, NSMutableDictionary *memberships)
             const char *listID = (const char *)sqlite3_column_text(statement, 0);
             const char *itemID = (const char *)sqlite3_column_text(statement, 1);
             const char *sectionID = (const char *)sqlite3_column_text(statement, 2);
-            if (!listID || !itemID) continue;
-            NSString *list = @(listID), *item = @(itemID);
+            if (!listID) continue;
+            NSString *list = @(listID);
             NSMutableDictionary *map = memberships[list];
             if (!map) {
                 map = [NSMutableDictionary dictionary];
                 memberships[list] = map;
             }
+            if (!itemID) continue;
+            NSString *item = @(itemID);
             if (!sectionID || sqlite3_column_int(statement, 3)) {
                 [map removeObjectForKey:item];
             } else {

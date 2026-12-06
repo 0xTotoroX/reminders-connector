@@ -94,7 +94,7 @@ def assemble(args, app):
     package = engine / 'connector'
     hierarchy = package / 'hierarchy'
     hierarchy.mkdir(parents=True)
-    for name in ('__init__', 'backend', 'server', 'installer', 'cli', 'client'):
+    for name in ('__init__', 'backend', 'hierarchy_edits', 'server', 'installer', 'cli', 'client'):
         shutil.copy2(ROOT / (name + '.py'), package)
     for name in ('apple_reminders_edit.py', 'apple_reminders_tree.py', 'RemCTL-LICENSE.txt'):
         shutil.copy2(ROOT / 'hierarchy' / name, hierarchy)

@@ -1,0 +1,169 @@
+"""Build 11 HTTP contract tests. All Apple objects and membership reads are fixtures."""
+from copy import deepcopy
+from unittest import TestCase, mock
+import uuid
+
+from .backend import ConnectorError
+from .test_service import ConnectorFixture, LIST, READ_ONLY
+
+SECTION = str(uuid.uuid4())
+GROUP = str(uuid.uuid4())
+OTHER = str(uuid.uuid4()).upper()
+EMPTY_GROUP = str(uuid.uuid4())
+FOREIGN_GROUP = str(uuid.uuid4())
+
+
+class HierarchyWorker:
+    def __init__(self):
+        self.lists = {
+            LIST: self.node(LIST, 'Reference', 'account-a', GROUP),
+            READ_ONLY: self.node(READ_ONLY, 'Read only', 'account-a', GROUP, writable=False),
+            OTHER: self.node(OTHER, 'Other', 'account-b', None),
+        }
+        self.groups = {'account-a': {GROUP, EMPTY_GROUP}, 'account-b': {FOREIGN_GROUP}}
+        self.items = {}
+        self.lose_response = False
+        self.drop_write = False
+        self.writes = []
+        self.lists[LIST]['sections'] = [{'id': SECTION, 'name': 'Before'}]
+
+    @staticmethod
+    def node(i, name, source, group, writable=True):
+        return dict(id=i, title=name, name=name, source=source, writable=writable,
+                    parent_group_id=group, sections=[])
+
+    def request(self, req):
+        op = req['op']
+        if op == 'hierarchy-layout':
+            nodes = [n for n in self.lists.values() if n['id'].lower() in req['listIDs']]
+            return deepcopy({'calendars': nodes, 'lists': nodes})
+        parent = self.lists[req['calendarID']]
+        if op == 'snapshot':
+            return {'calendars': [parent], 'reminders': list(self.items.values())}
+        assert op == 'hierarchy-write'
+        self.writes.append(deepcopy(req))
+        if not self.drop_write:
+            action = req['action']
+            if action == 'createList':
+                i = req['newId'].upper()
+                group = req.get('targetGroupId', parent['parent_group_id'])
+                if group is not None and group not in self.groups[parent['source']]:
+                    raise ConnectorError(409, '目标群组不在同一账户或已删除')
+                self.lists[i] = self.node(i, req['title'], parent['source'], group)
+            elif action == 'renameList':
+                parent['name'] = parent['title'] = req['title']
+            elif action == 'deleteList':
+                del self.lists[parent['id']]
+            elif action == 'createSection':
+                parent['sections'].append({'id': req['newId'], 'name': req['title']})
+            else:
+                s = next(s for s in parent['sections'] if s['id'] == req['sectionId'])
+                if action == 'renameSection':
+                    s['name'] = req['title']
+                else:
+                    assert action == 'deleteSection'
+                    parent['sections'].remove(s)
+        if self.lose_response:
+            raise ConnectorError(503, '保存结果尚未确认，请刷新')
+        return {}
+
+
+class HierarchyTests(ConnectorFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.native = self.server.native = HierarchyWorker()
+
+    def edit(self, action, list_id=LIST, **kwargs):
+        return self.request('sync', dict(op='editHierarchy', action=action, listId=list_id, **kwargs))
+
+    def test_six_actions_use_identity_not_name(self):
+        for reference in (LIST, OTHER):
+            parent = self.native.lists[reference]
+            fields = dict(title='Reference', requestId=str(uuid.uuid4()))
+            status, created = self.edit('createList', reference, **fields)
+            self.assertEqual(status, 200)
+            i = created['id']
+            self.assertNotEqual(i, reference)
+            self.assertEqual(self.native.lists[i]['source'], parent['source'])
+            self.assertEqual(self.native.lists[i]['parent_group_id'], parent['parent_group_id'])
+            self.assertEqual(self.edit('createList', reference, **fields), (200, created))
+            self.assertEqual(self.edit('renameList', i, expectedTitle='Reference', title='Changed'), (200, created))
+            status, section = self.edit('createSection', i, title='Section', requestId=str(uuid.uuid4()))
+            self.assertEqual(status, 200)
+            sid = section['id']
+            self.assertEqual(self.edit('renameSection', i, sectionId=sid, expectedTitle='Section', title='S'),
+                             (200, section))
+            self.assertEqual(self.edit('deleteSection', i, sectionId=sid, expectedTitle='S'), (200, section))
+            self.assertEqual(self.edit('deleteList', i, expectedTitle='Changed'), (200, created))
+        self.assertEqual(len(self.native.writes), 12)
+
+    def test_empty_group_explicit_root_foreign_and_missing_group(self):
+        for destination in [EMPTY_GROUP, None]:
+            args = dict(title='New', targetGroupId=destination, requestId=str(uuid.uuid4()))
+            code, result = self.edit('createList', **args)
+            self.assertEqual(code, 200)
+            self.assertEqual(self.native.lists[result['id']]['parent_group_id'], destination)
+            self.assertEqual(self.edit('createList', **{k: v for k, v in args.items() if k != 'targetGroupId'})[0], 409)
+        before = set(self.native.lists)
+        for destination in [FOREIGN_GROUP, str(uuid.uuid4())]:
+            code, result = self.edit('createList', title='New', targetGroupId=destination, requestId=str(uuid.uuid4()))
+            self.assertEqual(code, 409)
+            self.assertEqual(result['error'], '目标群组不在同一账户或已删除')
+        self.assertEqual(set(self.native.lists), before)
+        self.assertEqual(self.edit('createList', title='X', targetGroupId='', requestId='a')[0], 400)
+
+    def test_preconditions_are_safe_to_display_and_never_write(self):
+        cases = [
+            ('renameList', LIST, {'expectedTitle': 'before', 'title': 'X'}, 409, '名称已变化，请刷新'),
+            ('deleteList', READ_ONLY, {'expectedTitle': 'Read only'}, 409, '列表只读'),
+            ('deleteSection', LIST, {'sectionId': SECTION, 'expectedTitle': 'X'}, 409, '名称已变化，请刷新'),
+            ('renameSection', OTHER, {'sectionId': SECTION, 'expectedTitle': 'Before', 'title': 'X'},
+             409, '分区已移走或删除'),
+            ('createSection', LIST, {'title': 'X'}, 400, '缺少有效的创建请求标识'),
+            ('renameList', LIST, {'title': 'X'}, 400, '请提供有效的名称'),
+            ('deleteList', 'invalid', {'expectedTitle': 'X'}, 400, '列表或分区标识无效'),
+        ]
+        for action, i, args, code, error in cases:
+            with self.subTest(action=action):
+                self.assertEqual(self.edit(action, i, **args), (code, {'ok': False, 'error': error}))
+        self.assertFalse(self.native.writes)
+
+    def test_completed_members_and_unavailable_membership_block_deletion(self):
+        item = str(uuid.uuid4())
+        self.native.items[item] = {'id': item, 'completed': True}
+        self.assertEqual(self.edit('deleteList', expectedTitle='Reference')[0], 409)
+        args = dict(sectionId=SECTION, expectedTitle='Before')
+        for mapping in ({LIST.lower(): {item: SECTION}}, {}):
+            self.server.hierarchy.call = mock.Mock(return_value={'memberships': mapping})
+            self.assertIn('移出', self.edit('deleteSection', **args)[1]['error'])
+        self.server.hierarchy.call = mock.Mock(side_effect=ConnectorError(503, 'unavailable'))
+        self.assertIn('移出', self.edit('deleteSection', **args)[1]['error'])
+        self.assertFalse(self.native.writes)
+        self.server.hierarchy.call = mock.Mock(return_value={'memberships': {LIST.lower(): {}}})
+        self.assertEqual(self.edit('deleteSection', **args), (200, {'id': SECTION}))
+        self.assertEqual(self.native.writes[-1]['itemIDs'], [item])
+        self.assertIn(item, self.native.items)
+
+    def test_lost_creation_reply_recovers_same_id_after_restart(self):
+        for kind in ('List', 'Section'):
+            args = dict(title='Created', requestId=str(uuid.uuid4()))
+            self.native.lose_response = True
+            self.assertEqual(self.edit('create' + kind, **args)[0], 503)
+            count = len(self.native.writes)
+            i = self.native.writes[-1]['newId']
+            self.stop()
+            self.start()
+            self.native.lose_response = False
+            self.assertEqual(self.edit('create' + kind, **args), (200, {'id': i.upper() if kind == 'List' else i}))
+            self.assertEqual(self.edit('create' + kind, **{**args, 'title': 'Other'})[0], 409)
+            self.assertEqual(len(self.native.writes), count)
+
+    def test_missing_readback_is_not_acknowledged_or_repeated(self):
+        self.native.drop_write = True
+        args = dict(title='New', requestId='opaque-request-id')
+        with mock.patch('connector.hierarchy_edits.time.sleep'):
+            for _ in range(2):
+                self.assertEqual(self.edit('createList', **args)[0], 503)
+            self.assertEqual(self.edit('deleteList', expectedTitle='Reference')[0], 503)
+            self.assertEqual(self.edit('renameSection', sectionId=SECTION, expectedTitle='Before', title='X')[0], 503)
+        self.assertEqual(len(self.native.writes), 3)

@@ -74,3 +74,173 @@ BOOL VolairRemoveEmptySection(NSString *listID, NSString *sectionID, NSArray<NSS
     } @catch (NSException *exception) { return NO; }
     return NO;
 }
+
+// A hierarchy edit only needs the selected lists. Other accounts (including local ones)
+// need not support iCloud ordering or expose section metadata for list-only operations.
+NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, BOOL withSections) {
+    if (!loadReminderKit()) return nil;
+    @try {
+        REMStore *store = [NSClassFromString(@"REMStore") new];
+        NSError *error = nil;
+        NSArray *accounts = [store fetchAccountsWithError:&error];
+        if (!accounts || error) return nil;
+        NSMutableArray *result = [NSMutableArray array];
+        for (id account in accounts) {
+            if ([[[account storage] valueForKey:@"inactive"] boolValue]) continue;
+            NSArray *lists = [account fetchListsAndSublistsWithError:&error];
+            if (!lists || error) return nil;
+            for (id list in lists) {
+                if (![identifiers containsObject:totoroUUID([list remObjectID])] || [[list storage] isGroup]) continue;
+                NSMutableDictionary *node = totoroListNode(list);
+                if (withSections) node[@"sections"] = totoroSections(store, list);
+                [result addObject:node];
+            }
+        }
+        return result;
+    } @catch (NSException *exception) {
+        return nil;
+    }
+}
+
+@interface NSObject (VolairHierarchyWrite)
++ (id)objectIDWithURL:(NSURL *)url;
+- (id)updateAccount:(id)account;
+- (id)updateList:(id)list;
+- (id)addListWithName:(NSString *)name toAccountChangeItem:(id)account listObjectID:(id)objectID;
+- (void)addListChangeItem:(id)change;
+- (void)setParentOwnerID:(id)objectID;
+- (void)setParentSubContainerID:(id)objectID;
+- (void)removeFromParentWithAccountChangeItem:(id)account;
+- (id)sectionsContextChangeItem;
+- (id)addListSectionWithDisplayName:(NSString *)name toListSectionContextChangeItem:(id)context
+                 listSectionObjectID:(id)objectID;
+- (void)setUnsavedSectionIDsOrdering:(NSArray *)ordering;
+- (void)setShouldUpdateSectionsOrdering:(BOOL)value;
+- (void)setDisplayName:(NSString *)title;
+- (void)setName:(NSString *)name;
+@end
+
+static id newHierarchyID(NSString *kind, NSString *identifier) {
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
+    if (!uuid) return nil;
+    NSString *url = [NSString stringWithFormat:@"x-apple-reminderkit://%@/%@", kind, uuid.UUIDString];
+    return [NSClassFromString(@"REMObjectID") objectIDWithURL:[NSURL URLWithString:url]];
+}
+
+static NSString *stageHierarchyChange(NSDictionary *req, REMStore *store, id account, id list, id save) {
+    NSString *action = req[@"action"];
+    NSError *error = nil;
+    id storage = [list storage];
+    if ([storage isGroup]) return @"请选择普通列表";
+    if ([action hasSuffix:@"List"]) {
+        if ([action isEqual:@"createList"]) {
+            id parent = [storage parentListID];
+            if (!req[@"targetGroupId"]) {
+                if (![(totoroUUID(parent) ?: (id)NSNull.null) isEqual:req[@"groupId"]])
+                    return @"参考列表已移动，请刷新";
+            } else {
+                parent = nil;
+                if (req[@"targetGroupId"] != NSNull.null) {
+                    NSArray *groups = [[account groupContext] fetchGroupsWithError:&error];
+                    if (!groups || error) return @"无法核对目标群组";
+                    for (id group in groups) {
+                        if ([totoroUUID([group remObjectID]) isEqual:req[@"targetGroupId"]]) {
+                            parent = [group remObjectID];
+                            break;
+                        }
+                    }
+                    if (!parent) return @"目标群组不在同一账户或已删除";
+                }
+            }
+            id objectID = newHierarchyID(@"REMCDList", req[@"newId"]);
+            id accountChange = [save updateAccount:account];
+            if (!objectID || !accountChange) return @"无法确认创建位置";
+            id change = [save addListWithName:req[@"title"] toAccountChangeItem:accountChange listObjectID:objectID];
+            if (!change || ![totoroUUID([change remObjectID]) isEqual:req[@"newId"]]) return @"无法确认新列表标识";
+            [change setParentOwnerID:[account remObjectID]];
+            [accountChange addListChangeItem:change];
+            [change setParentSubContainerID:parent];
+            return nil;
+        }
+        if (![[storage name] isEqual:req[@"expectedTitle"]]) return @"名称已变化，请刷新";
+        id change = [save updateList:list];
+        if (!change) return @"列表暂不可编辑";
+        if ([action isEqual:@"renameList"]) {
+            [change setName:req[@"title"]];
+        } else if ([action isEqual:@"deleteList"]) {
+            NSArray *items = [list fetchRemindersAndSubtasksWithError:&error];
+            if (!items || error) return @"无法确认列表为空";
+            if (items.count) return @"列表含有事项，无法删除";
+            id accountChange = [save updateAccount:account];
+            if (!accountChange) return @"列表暂不可删除";
+            [change removeFromParentWithAccountChangeItem:accountChange];
+        } else return @"未知的层级操作";
+        return nil;
+    }
+
+    if ([[storage valueForKey:@"shouldCategorizeGroceryItems"] boolValue]) return @"系统管理的分区不可编辑";
+    NSArray *sections = [store fetchListSectionsForListSectionContext:[list sectionContext] error:&error];
+    if (!sections || error) return @"无法读取当前分区";
+    if ([action isEqual:@"createSection"]) {
+        id context = [[save updateList:list] sectionsContextChangeItem];
+        id objectID = newHierarchyID(@"REMCDListSection", req[@"newId"]);
+        if (!context || !objectID) return @"分区暂不可创建";
+        id change = [save addListSectionWithDisplayName:req[@"title"] toListSectionContextChangeItem:context
+                                    listSectionObjectID:objectID];
+        if (!change || ![totoroUUID([change remObjectID]) isEqual:req[@"newId"]]) return @"无法确认新分区标识";
+        [context setUnsavedSectionIDsOrdering:[[sections valueForKey:@"remObjectID"] arrayByAddingObject:objectID]];
+        [context setShouldUpdateSectionsOrdering:YES];
+        return nil;
+    }
+    for (id section in sections) {
+        if (![totoroUUID([section remObjectID]) isEqual:req[@"sectionId"]]) continue;
+        if (![[[section storage] displayName] isEqual:req[@"expectedTitle"]]) return @"名称已变化，请刷新";
+        id change = [save updateListSection:section];
+        if (!change) return @"分区暂不可编辑";
+        if ([action isEqual:@"renameSection"]) {
+            [change setDisplayName:req[@"title"]];
+        } else if ([action isEqual:@"deleteSection"]) {
+            NSArray *items = [list fetchRemindersAndSubtasksWithError:&error];
+            if (!items || error) return @"无法确认分区为空，请先移出事项";
+            NSMutableSet *ids = [NSMutableSet set];
+            for (id item in items) [ids addObject:totoroUUID([item remObjectID])];
+            if (![ids isEqualToSet:[NSSet setWithArray:req[@"itemIDs"]]]) return @"事项已变化，请先移出分区事项";
+            [change removeFromList];
+        } else return @"未知的层级操作";
+        return nil;
+    }
+    return @"分区已移走或删除";
+}
+
+NSString *VolairEditReminderHierarchy(NSDictionary<NSString *, id> *request, NSInteger *status) {
+    *status = 409;
+    if (!loadReminderKit()) return @"系统暂不支持层级编辑";
+    @try {
+        REMStore *store = [NSClassFromString(@"REMStore") new];
+        NSError *error = nil;
+        NSArray *accounts = [store fetchAccountsWithError:&error];
+        if (!accounts || error) return @"无法读取提醒事项账户";
+        for (id account in accounts) {
+            NSArray *lists = [account fetchListsAndSublistsWithError:&error];
+            if (!lists || error) return @"无法核对列表位置";
+            for (id list in lists) {
+                if (![totoroUUID([list remObjectID]) isEqual:request[@"listId"]]) continue;
+                if ([request[@"action"] isEqual:@"deleteList"]) {
+                    for (id child in lists) {
+                        if ([totoroUUID([[child storage] parentListID]) isEqual:request[@"listId"]])
+                            return @"列表含有子列表，无法删除";
+                    }
+                }
+                id save = [[NSClassFromString(@"REMSaveRequest") alloc] initWithStore:store];
+                if (!save) return @"系统暂不支持层级编辑";
+                NSString *failure = stageHierarchyChange(request, store, account, list, save);
+                if (failure) return failure;
+                *status = 503;
+                return [save saveSynchronouslyWithError:&error] && !error ? nil : @"保存结果尚未确认，请刷新";
+            }
+        }
+        return @"列表已失效，请刷新";
+    } @catch (NSException *exception) {
+        return *status == 503 ? @"保存结果尚未确认，请刷新" : @"系统暂不支持此层级操作";
+    }
+}

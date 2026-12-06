@@ -10,6 +10,23 @@
 
 从 build 10 开始，Palboo 可通过连接器核对 Apple 的删除标记，也可按任务清单设置删除完全空的分区。分区内的已完成事项和子事项也计入检查；无法实时读取归属时保留分区。
 
+## 列表与分区编辑（build 11）
+
+已配对客户端向 `POST /api/reminders/sync` 发送 `op: "editHierarchy"`。每次都传 `action` 和稳定的 `listId`。创建列表时，`listId` 指同一账户中的参考列表。其余操作使用实际目标列表。
+
+| action | 另需字段 |
+| --- | --- |
+| `createList` | `title`、`requestId`，可选 `targetGroupId` |
+| `renameList` | `expectedTitle`、`title` |
+| `deleteList` | `expectedTitle` |
+| `createSection` | `title`、`requestId` |
+| `renameSection` | `sectionId`、`expectedTitle`、`title` |
+| `deleteSection` | `sectionId`、`expectedTitle` |
+
+新列表省略 `targetGroupId` 时沿用参考列表的群组，显式传 `null` 时放在账户顶层。传群组 UUID 时可选该账户的任意现有群组，包括空群组。名称在原位置按原值核对，保存后按 ID 回读，成功返回 `{"id":"…"}`。同一创建请求重试使用原 `requestId`。
+
+删除列表会计入已完成和嵌套事项。删除分区时，里面还有事项或无法核实归属，界面会提示先移出事项。业务冲突返回 HTTP 409，`error` 字段可直接显示。
+
 ## 构建
 
 从仓库根目录使用 `python3 -B -m connector.build --runtime <已核验的 Apple 芯片 Python 运行时目录> --intel-runtime <已核验的 Intel Python 运行时目录> --hierarchy-app <双架构签名的 Reminders Editor.app> --sign <Apple 签名身份> --output <RemindersConnector.zip>`。正式发行将此包作为 `VORSMATE_REMINDERS_CONNECTOR_ARCHIVE` 传入。单架构验收仍可使用 `--runtime`，或用 `--python-archive` 配合 `--sha256` 校验运行时归档。Swift 主程序支持 macOS 14 以上的 arm64 和 x86_64。

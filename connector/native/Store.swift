@@ -32,6 +32,22 @@ private final class ReminderStore {
                 request["calendarID"] as? String,
                 includeLayout: request["includeLayout"] as? Bool == true
             )
+        case "hierarchy-layout":
+            guard let ids = request["listIDs"] as? [String],
+                let lists = VolairReadEditLists(ids, request["sections"] as? Bool == true)
+            else { throw StoreError(code: 503, message: "无法读取实时列表层级") }
+            let selected = calendars().filter { ids.contains($0.calendarIdentifier.lowercased()) }
+            return ["calendars": selected.map(calendarInfo), "lists": lists]
+        case "hierarchy-write":
+            let parent = try calendar(request["calendarID"] as? String)
+            guard parent.refresh(), parent.allowsContentModifications,
+                parent.calendarIdentifier.lowercased() == request["listId"] as? String
+            else { throw StoreError(code: 409, message: "列表已失效或只读") }
+            var status = 409
+            if let failure = VolairEditReminderHierarchy(request, &status) {
+                throw StoreError(code: status, message: failure)
+            }
+            return [:]
         case "prune-empty-section":
             guard let calendarID = request["calendarID"] as? String,
                 let calendar = store.calendar(withIdentifier: calendarID), calendar.allowsContentModifications,

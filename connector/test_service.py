@@ -91,7 +91,7 @@ class Metadata:
                               'name': 'iCloud'}], 'section_membership_fresh': True}
 
 
-class ConnectorTests(unittest.TestCase):
+class ConnectorFixture:
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -123,6 +123,8 @@ class ConnectorTests(unittest.TestCase):
         finally:
             connection.close()
 
+
+class ConnectorTests(ConnectorFixture, unittest.TestCase):
     def test_section_pruning_requires_fresh_membership_and_includes_completed_items(self):
         section = str(uuid.uuid4())
         item = {'id': str(uuid.uuid4()), 'section_id': section, 'completed': True}
