@@ -12,6 +12,17 @@ MOVE_FIRST = '请先移出分区内的所有事项'
 UNCERTAIN = '保存结果尚未确认，请刷新'
 
 
+def prune_empty_group(service, body):
+    try:
+        group_id = str(uuid.UUID(require_id(body.get('groupId'))))
+    except (ValueError, ConnectorError):
+        raise ConnectorError(400, '群组标识无效') from None
+    title = body.get('expectedTitle')
+    if not isinstance(title, str) or not title.strip() or len(title.encode()) > 4096:
+        raise ConnectorError(400, '请提供有效的名称')
+    return service.native.request({'op': 'prune-empty-group', 'groupId': group_id, 'expectedTitle': title})
+
+
 def checked_request(body):
     action = body.get('action')
     if not isinstance(action, str) or action not in ACTIONS:

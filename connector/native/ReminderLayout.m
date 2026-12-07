@@ -134,6 +134,68 @@ NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, B
 - (void)setName:(NSString *)name;
 @end
 
+static BOOL activeICloudAccount(id account) {
+    id storage = [account storage];
+    return [[storage valueForKey:@"type"] integerValue] == 2 &&
+        ![[storage valueForKey:@"inactive"] boolValue];
+}
+
+static id findICloudGroup(REMStore *store, NSString *identifier, id __autoreleasing *owner) {
+    NSError *error = nil;
+    NSArray *accounts = [store fetchAccountsWithError:&error];
+    if (!accounts || error) fail(@"无法核对提醒事项账户");
+    id found = nil;
+    for (id account in accounts) {
+        if (!activeICloudAccount(account)) continue;
+        id group = groupInAccount(account, identifier);
+        if (!group) continue;
+        if (found) fail(@"群组身份不唯一，无法删除");
+        found = group;
+        if (owner) *owner = account;
+    }
+    return found;
+}
+
+NSString *VolairPruneEmptyGroup(NSString *groupID, NSString *expectedTitle, NSInteger *status) {
+    *status = 409;
+    if (!loadReminderKit()) return @"系统暂不支持层级编辑";
+    @try {
+        REMStore *store = [NSClassFromString(@"REMStore") new];
+        id account = nil;
+        id group = findICloudGroup(store, groupID, &account);
+        if (!group) return nil; // A prior request may have succeeded before its receipt arrived.
+        if (![[group storage] isGroup] || ![[[group storage] name] isEqual:expectedTitle])
+            return @"群组已变化，请刷新";
+        NSError *error = nil;
+        NSArray *lists = [account fetchListsAndSublistsWithError:&error];
+        if (!lists || error) return @"无法核对群组下属列表";
+        NSArray *groups = [[account groupContext] fetchGroupsWithError:&error];
+        if (!groups || error) return @"无法核对群组下属群组";
+        for (id child in [lists arrayByAddingObjectsFromArray:groups]) {
+            id parent = [[child storage] parentListID];
+            NSString *parentID = totoroUUID(parent);
+            if (parent && !parentID) return @"无法核对群组层级";
+            if ([parentID isEqual:groupID]) return @"群组仍含列表或子群组";
+        }
+        id save = [[NSClassFromString(@"REMSaveRequest") alloc] initWithStore:store];
+        id change = [save updateList:group];
+        id accountChange = [save updateAccount:account];
+        if (!change || !accountChange) return @"群组暂不可删除";
+        [change removeFromParentWithAccountChangeItem:accountChange];
+        *status = 503;
+        if ([save saveSynchronouslyWithError:&error] && !error) {
+            for (NSUInteger attempt = 0; attempt < 4; attempt++) {
+                if (attempt) [NSThread sleepForTimeInterval:0.12 * attempt];
+                REMStore *readback = [NSClassFromString(@"REMStore") new];
+                if (!findICloudGroup(readback, groupID, NULL)) return nil;
+            }
+        }
+    } @catch (NSException *exception) {
+        if (*status != 503) return @"无法核对群组或系统暂不支持此层级操作";
+    }
+    return @"保存结果尚未确认，请刷新";
+}
+
 static id newHierarchyID(NSString *kind, NSString *identifier) {
     NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
     if (!uuid) return nil;

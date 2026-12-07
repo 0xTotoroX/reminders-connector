@@ -241,6 +241,23 @@ class ConnectorTests(ConnectorFixture, unittest.TestCase):
         self.assertEqual([item['id'] for item in node['items']], [second, first, third])
         self.assertEqual([item['section_id'] for item in node['items']], ['s', None, None])
 
+    def test_empty_group_candidates_require_native_layout_and_count_all_children(self):
+        self.assertNotIn('empty_group_ids', self.request('tree')[1])
+        self.native.layout = {'accounts': [{
+            'name': 'iCloud',
+            'groups': [
+                {'id': 'empty', 'name': 'Empty', 'parent_group_id': None},
+                {'id': 'parent', 'name': 'Parent', 'parent_group_id': None},
+                {'id': 'nested', 'name': 'Nested', 'parent_group_id': 'parent'},
+                {'id': 'hidden-list', 'name': 'Has an unprojected list', 'parent_group_id': None},
+            ],
+            'lists': [{'id': 'unavailable-list', 'parent_group_id': 'hidden-list'}],
+        }]}
+        code, tree = self.request('tree')
+        self.assertEqual(code, 200)
+        self.assertEqual(tree['empty_group_ids'], ['empty', 'nested'])
+        self.assertNotIn('empty_group_ids', self.request('tree?group=Empty')[1])
+
 
 if __name__ == '__main__':
     unittest.main()

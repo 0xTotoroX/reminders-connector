@@ -232,7 +232,8 @@ def project_tree(snapshot, hierarchy, include_completed=True, group=None):
     prior_lists = {source['id'].casefold(): source for account in metadata for source in account['lists']}
     cached_memberships = hierarchy.get('section_memberships', {})
     memberships_fresh = hierarchy.get('section_membership_fresh', True)
-    layout = snapshot.get('layout', {}).get('accounts') or metadata
+    native_layout = snapshot.get('layout', {}).get('accounts')
+    layout = native_layout or metadata
     accounts = []
     for original in layout:
         groups = original['groups']
@@ -269,5 +270,12 @@ def project_tree(snapshot, hierarchy, include_completed=True, group=None):
                 'parent_group_id': None, 'sections': [], 'items': [public_item(row) for row in by_list[key]],
             })
         accounts.extend(unmatched.values())
-    return {'schema_version': 2, 'accounts': accounts,
-            'section_membership_fresh': memberships_fresh and not calendars}
+    result = {'schema_version': 2, 'accounts': accounts,
+              'section_membership_fresh': memberships_fresh and not calendars}
+    if native_layout and not group:
+        # The EventKit projection may omit lists that are still present in the native directory.
+        occupied = {node['parent_group_id'] for account in native_layout
+                    for collection in ('groups', 'lists') for node in account[collection]}
+        result['empty_group_ids'] = [node['id'] for account in native_layout
+                                     for node in account['groups'] if node['id'] not in occupied]
+    return result

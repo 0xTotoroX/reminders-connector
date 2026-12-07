@@ -120,6 +120,18 @@ class HierarchyTests(ConnectorFixture, TestCase):
         with mock.patch('connector.hierarchy_edits.time.sleep'):
             self.assertEqual(self.edit('renameGroup', **{**args, 'groupId': GROUP})[0], 503)
 
+    def test_prune_empty_group_validates_input_and_propagates_native_result(self):
+        request = dict(op='pruneEmptyGroup', groupId=EMPTY_GROUP.upper(), expectedTitle='Project')
+        with mock.patch.object(self.native, 'request', return_value={'id': EMPTY_GROUP}) as call:
+            self.assertEqual(self.request('sync', dict(request, groupId='invalid'))[0], 400)
+            self.assertEqual(self.request('sync', dict(request, expectedTitle=''))[0], 400)
+            self.assertEqual(self.request('sync', request, token='other')[0], 401)
+            call.assert_not_called()
+            self.assertEqual(self.request('sync', request), (200, {'id': EMPTY_GROUP}))
+            call.assert_called_once_with(dict(op='prune-empty-group', groupId=EMPTY_GROUP, expectedTitle='Project'))
+            call.side_effect = ConnectorError(409, '群组仍含列表或子群组')
+            self.assertEqual(self.request('sync', dict(request, groupId=GROUP))[0], 409)
+
     def test_empty_group_explicit_root_foreign_and_missing_group(self):
         for destination in [EMPTY_GROUP, None]:
             args = dict(title='New', targetGroupId=destination, requestId=str(uuid.uuid4()))

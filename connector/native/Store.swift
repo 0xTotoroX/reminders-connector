@@ -57,6 +57,16 @@ private final class ReminderStore {
                 VolairRemoveEmptySection(calendarID, sectionID, ids)
             else { throw StoreError(code: 409, message: "分区已变化或暂不可清理") }
             return ["removedSection": sectionID]
+        case "prune-empty-group":
+            guard let groupID = request["groupId"] as? String, let uuid = UUID(uuidString: groupID),
+                let title = request["expectedTitle"] as? String
+            else { throw StoreError(code: 400, message: "群组标识或名称无效") }
+            let identifier = uuid.uuidString.lowercased()
+            var status = 409
+            if let failure = VolairPruneEmptyGroup(identifier, title, &status) {
+                throw StoreError(code: status, message: failure)
+            }
+            return ["id": identifier]
         case "calendars":
             return ["calendars": calendars().map(calendarInfo)]
         case "write":

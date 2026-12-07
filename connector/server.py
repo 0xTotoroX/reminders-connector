@@ -23,11 +23,11 @@ from .backend import (
     ConnectorError, EventKit, Hierarchy, SUPPORT, board_request, field_dict,
     project_tree, public_item, require_id, write_private,
 )
-from .hierarchy_edits import edit_hierarchy
+from .hierarchy_edits import edit_hierarchy, prune_empty_group
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_VERSION = '1.0.0'
-CONNECTOR_BUILD = 13
+CONNECTOR_VERSION = '1.1.0'
+CONNECTOR_BUILD = 14
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937
@@ -142,6 +142,8 @@ class Handler(BaseHTTPRequestHandler):
                     return {'pairs': [pair for pair in requested if tuple(pair) in proven]}
                 if body.get('op') == 'pruneEmptySection':
                     return self.prune_empty_section(body)
+                if body.get('op') == 'pruneEmptyGroup':
+                    return prune_empty_group(self.server, body)
                 return board_request(self.server.native, body)
             if self.command == 'POST' and path == '/api/reminders/items':
                 return self.server.create(self.body())

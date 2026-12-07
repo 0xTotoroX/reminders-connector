@@ -28,6 +28,8 @@
 
 删除列表会计入已完成和嵌套事项。删除分区时，里面还有事项或无法核实归属，界面会提示先移出事项。业务冲突返回 HTTP 409，`error` 字段可直接显示。
 
+从 1.1.0 起，未筛选的树有实时原生目录时返回 `empty_group_ids`。被 EventKit 投影省略的列表和子群组也视为占用。已配对客户端可在 `POST /api/reminders/sync` 传入 `op: "pruneEmptyGroup"`、`groupId` 和 `expectedTitle`。授权助手重新核对 iCloud 群组的身份、原名称及下属列表和群组，确认删除后返回 `{"id":"…"}`。重试时若群组已确认消失，返回同一 ID。
+
 ## 构建
 
 从仓库根目录使用 `python3 -B -m connector.build --runtime <已核验的 Apple 芯片 Python 运行时目录> --intel-runtime <已核验的 Intel Python 运行时目录> --hierarchy-app <双架构签名的 Reminders Editor.app> --sign <Apple 签名身份> --output <RemindersConnector.zip>`。正式发行将同一个 ZIP 作为 `REMINDERS_CONNECTOR_ARCHIVE` 传给 Palboo 和 Volair。单架构验收仍可使用 `--runtime`，或用 `--python-archive` 配合 `--sha256` 校验运行时归档。Swift 主程序支持 macOS 14 以上的 arm64 和 x86_64。

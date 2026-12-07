@@ -9,6 +9,10 @@ NSData *_Nullable VolairReadReminderLayout(void);
 BOOL VolairRemoveEmptySection(NSString *_Nonnull listID, NSString *_Nonnull sectionID,
                               NSArray<NSString *> *_Nonnull itemIDs);
 
+// Removes only the identified empty iCloud group and verifies absence in a fresh store.
+NSString *_Nullable VolairPruneEmptyGroup(NSString *_Nonnull groupID, NSString *_Nonnull expectedTitle,
+                                        NSInteger *_Nonnull status);
+
 NSArray<NSDictionary *> *_Nullable VolairReadEditLists(NSArray<NSString *> *_Nonnull identifiers,
                                                        BOOL withSections, NSString *_Nullable groupID);
 
