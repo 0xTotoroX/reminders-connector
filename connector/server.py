@@ -26,8 +26,8 @@ from .backend import (
 from .hierarchy_edits import edit_hierarchy, prune_empty_group
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_VERSION = '1.2.0'
-CONNECTOR_BUILD = 15
+CONNECTOR_VERSION = '1.3.0'
+CONNECTOR_BUILD = 17
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937

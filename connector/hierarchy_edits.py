@@ -8,7 +8,8 @@ from .backend import ConnectorError, field_dict, require_id
 
 
 LIST_DELETIONS = {'deleteList', 'pruneList'}
-ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'renameGroup'} | LIST_DELETIONS
+GROUP_EDITS = {'renameGroup', 'deleteGroup'}
+ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'createGroup'} | LIST_DELETIONS | GROUP_EDITS
 MOVE_FIRST = '请先移出分区内的所有事项'
 UNCERTAIN = '保存结果尚未确认，请刷新'
 
@@ -38,7 +39,7 @@ def checked_request(body):
                 raise ConnectorError(400, '列表或分区标识无效') from None
         elif body.get(key) is not None:
             raise ConnectorError(400, '此操作无需分区标识')
-    if action == 'renameGroup':
+    if action in GROUP_EDITS:
         try:
             args['groupId'] = str(uuid.UUID(require_id(body.get('groupId'))))
         except (ValueError, ConnectorError):
@@ -63,7 +64,7 @@ def checked_request(body):
             raise ConnectorError(400, '已完成事项标识无效') from None
         if len(args['itemIDs']) != len(ids):
             raise ConnectorError(400, '已完成事项标识重复')
-    for key, required in [('title', action not in LIST_DELETIONS and action != 'deleteSection'),
+    for key, required in [('title', action.startswith(('create', 'rename'))),
                           ('expectedTitle', not action.startswith('create'))]:
         if required:
             value = body.get(key)
@@ -78,7 +79,7 @@ def layout_lists(service, args, identifier=None):
     if identifier and args['action'] == 'createList':
         ids.append(identifier)
     snapshot = service.native.request({'op': 'hierarchy-layout', 'listIDs': ids,
-                                       'groupId': args.get('groupId'),
+                                       'groupId': identifier if args['action'] == 'createGroup' else args.get('groupId'),
                                        'sections': args['action'].endswith('Section')})
     # Both sources must have been read successfully. A fallback tree cannot prove absence.
     calendars = {c['id'].lower(): c for c in snapshot['calendars']}
@@ -132,7 +133,7 @@ def readback(service, args, identifier, source, group, item_ids):
             node, cal = lists.get(args['listId']), calendars.get(args['listId'])
             if not node or not cal or cal['source'] != source:
                 continue
-            if action == 'renameGroup':
+            if action in {'createGroup', 'renameGroup'}:
                 selected = node.get('selectedGroup')
                 if selected and selected['id'].lower() == identifier and selected['name'] == args['title']:
                     return {'id': identifier}
@@ -179,7 +180,10 @@ def edit(service, args, context, create_id=None):
 def edit_hierarchy(service, body):
     args = checked_request(field_dict(body))
     if not args['action'].startswith('create'):
-        return edit(service, args, target(*layout_lists(service, args), args))
+        context = target(*layout_lists(service, args), args)
+        if args['action'] == 'deleteGroup':
+            return prune_empty_group(service, args)
+        return edit(service, args, context)
     try:
         key = require_id(body.get('requestId'))
     except ConnectorError:

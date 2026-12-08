@@ -42,6 +42,13 @@ class HierarchyWorker:
                 if group in self.groups[node['source']]:
                     node['selectedGroup'] = {'id': group, 'name': self.names[group]}
             return deepcopy({'calendars': nodes, 'lists': nodes})
+        if op == 'prune-empty-group':
+            group = req['groupId']
+            if any(node['parent_group_id'] == group for node in self.lists.values()):
+                raise ConnectorError(409, '群组仍含列表或子群组')
+            self.groups[next(source for source, groups in self.groups.items() if group in groups)].remove(group)
+            del self.names[group]
+            return {'id': group}
         parent = self.lists[req['calendarID']]
         if op == 'snapshot':
             return {'calendars': [parent], 'reminders': list(self.items.values())}
@@ -49,7 +56,10 @@ class HierarchyWorker:
         self.writes.append(deepcopy(req))
         if not self.drop_write:
             action = req['action']
-            if action == 'renameGroup':
+            if action == 'createGroup':
+                self.groups[parent['source']].add(req['newId'])
+                self.names[req['newId']] = req['title']
+            elif action == 'renameGroup':
                 self.names[req['groupId']] = req['title']
             elif action == 'createList':
                 i = req['newId'].upper()
@@ -88,6 +98,24 @@ class HierarchyTests(ConnectorFixture, TestCase):
 
     def edit(self, action, list_id=LIST, **kwargs):
         return self.request('sync', dict(op='editHierarchy', action=action, listId=list_id, **kwargs))
+
+    def test_group_create_recovers_receipt_and_delete_checks_account_and_contents(self):
+        args = dict(title='Temporary', requestId=str(uuid.uuid4()))
+        self.native.lose_response = True
+        self.assertEqual(self.edit('createGroup', **args)[0], 503)
+        self.native.lose_response = False
+        status, result = self.edit('createGroup', **args)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.native.writes), 1)
+        group = result['id']
+        self.assertIn(group, self.native.groups['account-a'])
+        self.assertEqual(self.edit('renameGroup', groupId=group, expectedTitle='Temporary', title='Edited'),
+                         (200, result))
+        self.assertEqual(self.edit('deleteGroup', OTHER, groupId=group, expectedTitle='Edited')[0], 409)
+        self.assertEqual(self.edit('deleteGroup', groupId=group, expectedTitle='Temporary')[0], 409)
+        self.assertEqual(self.edit('deleteGroup', groupId=GROUP, expectedTitle='Project')[0], 409)
+        self.assertEqual(self.edit('deleteGroup', groupId=group, expectedTitle='Edited'), (200, result))
+        self.assertNotIn(group, self.native.groups['account-a'])
 
     def test_six_actions_use_identity_not_name(self):
         for reference in (LIST, OTHER):

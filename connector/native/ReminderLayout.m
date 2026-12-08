@@ -121,6 +121,7 @@ NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, B
 - (id)updateAccount:(id)account;
 - (id)updateList:(id)list;
 - (id)addListWithName:(NSString *)name toAccountChangeItem:(id)account listObjectID:(id)objectID;
+- (id)addGroupWithName:(NSString *)name toAccountGroupContextChangeItem:(id)context groupObjectID:(id)objectID;
 - (void)addListChangeItem:(id)change;
 - (void)setParentOwnerID:(id)objectID;
 - (void)setParentSubContainerID:(id)objectID;
@@ -234,6 +235,16 @@ static NSString *stageHierarchyChange(NSDictionary *req, REMStore *store, id acc
     NSError *error = nil;
     id storage = [list storage];
     if ([storage isGroup]) return @"请选择普通列表";
+    if ([action isEqual:@"createGroup"]) {
+        if (!activeICloudAccount(account)) return @"请选择可写的 iCloud 列表";
+        id objectID = newHierarchyID(@"REMCDList", req[@"newId"]);
+        id context = [[save updateAccount:account] groupContext];
+        if (!objectID || !context) return @"群组暂不可创建";
+        id change = [save addGroupWithName:req[@"title"] toAccountGroupContextChangeItem:context groupObjectID:objectID];
+        if (!change || ![totoroUUID([change remObjectID]) isEqual:req[@"newId"]]) return @"无法确认新群组标识";
+        [change setParentOwnerID:[account remObjectID]];
+        return nil;
+    }
     if ([action isEqual:@"renameGroup"]) {
         id group = groupInAccount(account, req[@"groupId"]);
         if (!group) return @"目标群组不在同一账户或已删除";

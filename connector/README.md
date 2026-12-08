@@ -24,8 +24,12 @@
 | `renameSection` | `sectionId`、`expectedTitle`、`title` |
 | `deleteSection` | `sectionId`、`expectedTitle` |
 | `renameGroup`（build 12 起） | `groupId`、`expectedTitle`、`title`，`listId` 为同账户可写参考列表 |
+| `createGroup`（build 16 起） | `title`、`requestId`，`listId` 为同账户可写 iCloud 参考列表 |
+| `deleteGroup`（build 16 起） | `groupId`、`expectedTitle`，`listId` 为同账户可写参考列表 |
 
 新列表省略 `targetGroupId` 时沿用参考列表的群组，显式传 `null` 时放在账户顶层。传群组 UUID 时可选该账户的任意现有群组，包括空群组。名称在原位置按原值核对，保存后按 ID 回读，成功返回 `{"id":"…"}`。同一创建请求重试使用原 `requestId`。
+
+新群组放在参考列表所属 iCloud 账户的顶层。删除群组会再次核对原名称、所属账户、下属列表和子群组，只删除确认完全为空的群组。
 
 常规删除列表会计入已完成和嵌套事项。`pruneList` 供已启用清理完成记录的客户端使用。原生写入前按原列表逐项确认身份与完成状态，含子事项，拒绝存在子列表、未完成事项或成员发生变化的请求。确认列表已消失后返回删除回执。删除分区时，里面还有事项或无法核实归属，界面会提示先移出事项。业务冲突返回 HTTP 409，`error` 字段可直接显示。
 

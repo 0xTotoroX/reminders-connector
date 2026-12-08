@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import datetime
 import json
 import os
@@ -47,7 +48,10 @@ class EventKit:
         self.lock = threading.RLock()
 
     def request(self, payload):
-        with self.lock, tempfile.TemporaryDirectory(prefix='volair-reminders-') as scratch:
+        # Authorization status is an OS read with its own worker. Keep health checks
+        # responsive while a snapshot or write holds the EventKit queue.
+        guard = nullcontext() if payload.get('op') == 'status' else self.lock
+        with guard, tempfile.TemporaryDirectory(prefix='volair-reminders-') as scratch:
             path = Path(scratch)
             request = path / 'request'
             result = path / 'result'
