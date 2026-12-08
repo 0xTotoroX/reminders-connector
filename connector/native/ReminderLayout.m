@@ -132,7 +132,33 @@ NSArray<NSDictionary *> *VolairReadEditLists(NSArray<NSString *> *identifiers, B
 - (void)setShouldUpdateSectionsOrdering:(BOOL)value;
 - (void)setDisplayName:(NSString *)title;
 - (void)setName:(NSString *)name;
+- (BOOL)isCompleted;
 @end
+
+static BOOL deletesList(NSString *action) {
+    return [action isEqual:@"deleteList"] || [action isEqual:@"pruneList"];
+}
+
+static NSString *checkListDeletion(NSDictionary *request, id list) {
+    NSError *error = nil;
+    NSArray *items = [list fetchRemindersAndSubtasksWithError:&error];
+    if (!items || error) return @"无法核对列表事项";
+    if ([request[@"action"] isEqual:@"deleteList"]) {
+        return items.count ? @"列表含有事项，无法删除" : nil;
+    }
+    NSMutableSet *ids = [NSMutableSet set];
+    for (id item in items) {
+        id storage = [item storage];
+        NSString *identifier = totoroUUID([item remObjectID]);
+        if (!identifier || ![storage respondsToSelector:@selector(isCompleted)])
+            return @"无法核对事项的完成状态";
+        if (![storage isCompleted]) return @"列表还有未完成事项";
+        [ids addObject:identifier];
+    }
+    if (ids.count != items.count || ![ids isEqualToSet:[NSSet setWithArray:request[@"itemIDs"]]])
+        return @"列表事项已变化，请刷新";
+    return nil;
+}
 
 static BOOL activeICloudAccount(id account) {
     id storage = [account storage];
@@ -245,10 +271,9 @@ static NSString *stageHierarchyChange(NSDictionary *req, REMStore *store, id acc
         if (!change) return @"列表暂不可编辑";
         if ([action isEqual:@"renameList"]) {
             [change setName:req[@"title"]];
-        } else if ([action isEqual:@"deleteList"]) {
-            NSArray *items = [list fetchRemindersAndSubtasksWithError:&error];
-            if (!items || error) return @"无法确认列表为空";
-            if (items.count) return @"列表含有事项，无法删除";
+        } else if (deletesList(action)) {
+            NSString *failure = checkListDeletion(req, list);
+            if (failure) return failure;
             id accountChange = [save updateAccount:account];
             if (!accountChange) return @"列表暂不可删除";
             [change removeFromParentWithAccountChangeItem:accountChange];
@@ -303,7 +328,7 @@ NSString *VolairEditReminderHierarchy(NSDictionary<NSString *, id> *request, NSI
             if (!lists || error) return @"无法核对列表位置";
             for (id list in lists) {
                 if (![totoroUUID([list remObjectID]) isEqual:request[@"listId"]]) continue;
-                if ([request[@"action"] isEqual:@"deleteList"]) {
+                if (deletesList(request[@"action"])) {
                     for (id child in lists) {
                         if ([totoroUUID([[child storage] parentListID]) isEqual:request[@"listId"]])
                             return @"列表含有子列表，无法删除";

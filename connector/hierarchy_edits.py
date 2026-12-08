@@ -7,7 +7,8 @@ import uuid
 from .backend import ConnectorError, field_dict, require_id
 
 
-ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'deleteList', 'renameGroup'}
+LIST_DELETIONS = {'deleteList', 'pruneList'}
+ACTIONS = {'createSection', 'renameSection', 'deleteSection', 'createList', 'renameList', 'renameGroup'} | LIST_DELETIONS
 MOVE_FIRST = '请先移出分区内的所有事项'
 UNCERTAIN = '保存结果尚未确认，请刷新'
 
@@ -52,7 +53,17 @@ def checked_request(body):
             args['targetGroupId'] = None if group is None else str(uuid.UUID(require_id(group)))
         except (ValueError, ConnectorError):
             raise ConnectorError(400, '群组标识无效') from None
-    for key, required in [('title', not action.startswith('delete')),
+    if action == 'pruneList':
+        ids = body.get('expectedCompletedIds')
+        if not isinstance(ids, list):
+            raise ConnectorError(400, '缺少原列表的已完成事项标识')
+        try:
+            args['itemIDs'] = sorted({str(uuid.UUID(require_id(i))) for i in ids})
+        except (ValueError, ConnectorError):
+            raise ConnectorError(400, '已完成事项标识无效') from None
+        if len(args['itemIDs']) != len(ids):
+            raise ConnectorError(400, '已完成事项标识重复')
+    for key, required in [('title', action not in LIST_DELETIONS and action != 'deleteSection'),
                           ('expectedTitle', not action.startswith('create'))]:
         if required:
             value = body.get(key)
@@ -111,7 +122,7 @@ def readback(service, args, identifier, source, group, item_ids):
         calendars, lists = layout_lists(service, args, identifier)
         if action.endswith('List'):
             node, cal = lists.get(identifier), calendars.get(identifier)
-            if action == 'deleteList':
+            if action in LIST_DELETIONS:
                 if node is None and cal is None:
                     return {'id': args['listId'].upper()}
             elif (node and cal and cal['source'] == source and node['parent_group_id'] == group

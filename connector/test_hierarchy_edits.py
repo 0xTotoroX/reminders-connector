@@ -59,7 +59,13 @@ class HierarchyWorker:
                 self.lists[i] = self.node(i, req['title'], parent['source'], group)
             elif action == 'renameList':
                 parent['name'] = parent['title'] = req['title']
-            elif action == 'deleteList':
+            elif action in {'deleteList', 'pruneList'}:
+                if action == 'pruneList':
+                    if set(req['itemIDs']) != self.items.keys() or any(
+                        not item['completed'] for item in self.items.values()
+                    ):
+                        raise ConnectorError(409, '列表事项或完成状态已变化，请刷新')
+                    self.items.clear()
                 del self.lists[parent['id']]
             elif action == 'createSection':
                 parent['sections'].append({'id': req['newId'], 'name': req['title']})
@@ -178,6 +184,21 @@ class HierarchyTests(ConnectorFixture, TestCase):
         self.assertEqual(self.edit('deleteSection', **args), (200, {'id': SECTION}))
         self.assertEqual(self.native.writes[-1]['itemIDs'], [item])
         self.assertIn(item, self.native.items)
+
+    def test_prune_list_requires_matching_completed_members(self):
+        completed = str(uuid.uuid4())
+        active = str(uuid.uuid4())
+        self.native.items[completed] = {'id': completed, 'completed': True}
+        self.native.items[active] = {'id': active, 'completed': False}
+        self.assertEqual(self.edit('pruneList', expectedTitle='Reference')[0], 400)
+        self.assertEqual(self.edit('pruneList', expectedTitle='Reference', expectedCompletedIds=[active, active])[0], 400)
+        for ids in ([completed], [completed, active]):
+            self.assertEqual(self.edit('pruneList', expectedTitle='Reference', expectedCompletedIds=ids)[0], 409)
+        self.native.items[active]['completed'] = True
+        self.assertEqual(self.edit('pruneList', expectedTitle='Reference',
+                                   expectedCompletedIds=[active.upper(), completed]), (200, {'id': LIST}))
+        self.assertEqual(self.native.writes[-1]['itemIDs'], sorted([active, completed]))
+        self.assertFalse(self.native.items)
 
     def test_lost_creation_reply_recovers_same_id_after_restart(self):
         for kind in ('List', 'Section'):

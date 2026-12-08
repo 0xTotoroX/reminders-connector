@@ -19,6 +19,7 @@
 | `createList` | `title`、`requestId`，可选 `targetGroupId` |
 | `renameList` | `expectedTitle`、`title` |
 | `deleteList` | `expectedTitle` |
+| `pruneList`（build 15 起） | `expectedTitle`、`expectedCompletedIds`（完整的已完成事项 ID 数组） |
 | `createSection` | `title`、`requestId` |
 | `renameSection` | `sectionId`、`expectedTitle`、`title` |
 | `deleteSection` | `sectionId`、`expectedTitle` |
@@ -26,7 +27,7 @@
 
 新列表省略 `targetGroupId` 时沿用参考列表的群组，显式传 `null` 时放在账户顶层。传群组 UUID 时可选该账户的任意现有群组，包括空群组。名称在原位置按原值核对，保存后按 ID 回读，成功返回 `{"id":"…"}`。同一创建请求重试使用原 `requestId`。
 
-删除列表会计入已完成和嵌套事项。删除分区时，里面还有事项或无法核实归属，界面会提示先移出事项。业务冲突返回 HTTP 409，`error` 字段可直接显示。
+常规删除列表会计入已完成和嵌套事项。`pruneList` 供已启用清理完成记录的客户端使用。原生写入前按原列表逐项确认身份与完成状态，含子事项，拒绝存在子列表、未完成事项或成员发生变化的请求。确认列表已消失后返回删除回执。删除分区时，里面还有事项或无法核实归属，界面会提示先移出事项。业务冲突返回 HTTP 409，`error` 字段可直接显示。
 
 从 1.1.0 起，未筛选的树有实时原生目录时返回 `empty_group_ids`。被 EventKit 投影省略的列表和子群组也视为占用。已配对客户端可在 `POST /api/reminders/sync` 传入 `op: "pruneEmptyGroup"`、`groupId` 和 `expectedTitle`。授权助手重新核对 iCloud 群组的身份、原名称及下属列表和群组，确认删除后返回 `{"id":"…"}`。重试时若群组已确认消失，返回同一 ID。
 
