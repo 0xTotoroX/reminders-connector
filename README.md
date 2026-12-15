@@ -2,6 +2,8 @@
 
 Reminders Connector 负责 macOS 上 Apple 提醒事项的访问和同步。Palboo、Volair 和可选的 `rem` 命令共同发现当前用户的一个登录服务。服务安装到当前用户的 Application Support，随用户登录启动。两个客户端的安装、升级或卸载都与该服务独立。
 
+从 1.4.0（build 18）开始，Palboo 与 Volair 可以按当前 Mac 的支持情况同步图片附件、子任务和同级顺序。图片只在查看或拖入聊天时读取。旧版应用仍可使用原有接口。详见[接入方案](NATIVE-TASKS.md)。
+
 ## 安装与升级
 
 打开 Palboo「设置 → 功能 → 任务清单」的授权入口、Volair 待办页的连接器入口，或者解压独立签名 ZIP 并在 Finder 打开 `Reminders Connector.app`。点击「连接」，按 macOS 提示授权，再回应用刷新。需要实时分区归属时，按连接器提示选择提醒事项的 `Stores` 目录。

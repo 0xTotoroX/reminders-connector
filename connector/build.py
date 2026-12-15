@@ -144,7 +144,7 @@ def assemble(args, app):
                 '-c', native / 'ReminderLayout.m', '-o', layout)
             run('/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-O', '-target',
                 target, '-import-objc-header', native / 'ReminderLayout.h',
-                native / 'Setup.swift', native / 'Store.swift', layout, '-o', path)
+                native / 'Setup.swift', native / 'Store.swift', layout, '-framework', 'ImageIO', '-o', path)
             slices.append(path)
         run('/usr/bin/lipo', '-create', *slices, '-output', macos / 'RemindersConnector')
     run('/usr/bin/codesign', '--force', '--sign', args.sign, app)

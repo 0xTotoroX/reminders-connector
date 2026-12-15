@@ -50,7 +50,8 @@ class EventKit:
     def request(self, payload):
         # Authorization status is an OS read with its own worker. Keep health checks
         # responsive while a snapshot or write holds the EventKit queue.
-        guard = nullcontext() if payload.get('op') == 'status' else self.lock
+        separate = payload.get('op') == 'native-items' and payload['input'].get('action') in ('read', 'image')
+        guard = nullcontext() if payload.get('op') == 'status' or separate else self.lock
         with guard, tempfile.TemporaryDirectory(prefix='volair-reminders-') as scratch:
             path = Path(scratch)
             request = path / 'request'
@@ -63,7 +64,7 @@ class EventKit:
             if payload.get('op') != 'authorize':
                 command.append('-g')
             command.extend(['--args', '--store'])
-            timeout = 125 if payload.get('op') == 'authorize' else WORKER_TIMEOUT
+            timeout = 125 if payload.get('op') == 'authorize' else (8 if payload.get('op') == 'native-items' else WORKER_TIMEOUT)
             try:
                 subprocess.run(command, check=True, timeout=8, capture_output=True)
             except (OSError, subprocess.SubprocessError) as error:

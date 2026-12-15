@@ -27,6 +27,8 @@ private final class ReminderStore {
         guard authorized else { throw StoreError(code: 403, message: "请为提醒事项连接器授予完整访问权限") }
         store.reset()
         switch operation {
+        case "native-items":
+            return try nativeItems(request["input"] as? [String: Any] ?? [:])
         case "snapshot":
             return try await snapshot(
                 request["calendarID"] as? String,
@@ -93,6 +95,63 @@ private final class ReminderStore {
         default:
             throw StoreError(code: 400, message: "未知提醒事项操作")
         }
+    }
+
+    private func nativeItems(_ input: [String: Any]) throws -> [String: Any] {
+        let invalid = StoreError(code: 400, message: "原生事项参数无效")
+        let stale = StoreError(code: 409, message: "目标已变化或只读，请刷新后重试")
+        guard let action = input["action"] as? String else { throw invalid }
+        var command: [String: Any] = ["action": action]
+        let available = Set(calendars().map { $0.calendarIdentifier.lowercased() })
+        if action == "read" {
+            guard let ids = input["listIds"] as? [String], ids.count <= 256 else { throw invalid }
+            command["listIds"] = Array(Set(ids.map { $0.lowercased() }).intersection(available))
+        } else {
+            guard let rawList = input["listId"] as? String, let listID = UUID(uuidString: rawList),
+                available.contains(listID.uuidString.lowercased()) else { throw stale }
+            command["listId"] = listID.uuidString.lowercased()
+            func item(_ key: String) throws -> String {
+                guard let value = input[key] as? String, let id = UUID(uuidString: value) else { throw invalid }
+                let row = try existing(id.uuidString)
+                guard row.calendar.calendarIdentifier.lowercased() == listID.uuidString.lowercased(),
+                    row.calendarItemIdentifier.lowercased() == id.uuidString.lowercased(),
+                    action == "image" || (row.calendar.allowsContentModifications && !row.hasRecurrenceRules && !row.isCompleted)
+                else { throw stale }
+                return id.uuidString.lowercased()
+            }
+            command["id"] = try item("id")
+            if action == "image" || action == "removeImage" {
+                guard let raw = input["imageId"] as? String, let key = UUID(uuidString: raw) else { throw invalid }
+                command["imageId"] = key.uuidString.lowercased()
+            }
+            switch action {
+            case "image": command["original"] = input["original"] as? Bool == true
+            case "addImage", "removeImage":
+                guard let ids = input["expectedImages"] as? [String], ids.count <= 2048 else { throw invalid }
+                command["expectedImages"] = ids
+                if action == "addImage" {
+                    guard let data = input["data"] as? String, !data.isEmpty, data.utf8.count <= 11_184_812 else { throw invalid }
+                    command["data"] = data
+                }
+            case "move", "parent":
+                guard let version = input["expectedVersion"] as? String, !version.isEmpty else { throw invalid }
+                command["expectedVersion"] = version
+                if action == "move" {
+                    command["anchorId"] = try item("anchorId")
+                    guard let after = input["after"] as? Bool else { throw invalid }
+                    command["after"] = after
+                } else {
+                    guard input["parentId"] is String else { throw invalid }
+                    command["parentId"] = input["parentId"] as? String == "" ? "" : try item("parentId")
+                }
+            default: throw invalid
+            }
+        }
+        let response = ConnectorNativeItems(command)
+        if let status = response["status"] as? Int {
+            throw StoreError(code: status, message: response["error"] as? String ?? "请刷新后重试")
+        }
+        return response
     }
 
     private func calendars() -> [EKCalendar] { store.calendars(for: .reminder) }
@@ -327,8 +386,9 @@ enum ConnectorStore {
         let payload = FileHandle.standardInput.readDataToEndOfFile()
         let result: [String: Any]
         do {
-            guard payload.count <= 1_048_576,
-                let input = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
+            guard payload.count <= 13 * 1024 * 1024,
+                let input = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
+                payload.count <= 1_048_576 || input["op"] as? String == "native-items"
             else { throw StoreError(code: 400, message: "请求格式无效") }
             let interactive = input["op"] as? String == "authorize"
             let app = NSApplication.shared

@@ -26,8 +26,8 @@ from .backend import (
 from .hierarchy_edits import edit_hierarchy, prune_empty_group
 
 CONNECTOR_ID = 'reminders-connector'
-CONNECTOR_VERSION = '1.3.0'
-CONNECTOR_BUILD = 17
+CONNECTOR_VERSION = '1.4.0'
+CONNECTOR_BUILD = 18
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 PORT = 41937
@@ -100,9 +100,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def body(self):
+    def body(self, maximum=1_048_576):
         size = int(self.headers.get('Content-Length', 0))
-        if not 0 < size <= 1_048_576:
+        if not 0 < size <= maximum:
             raise ConnectorError(400, '请求内容为空或太大')
         return field_dict(json.loads(self.rfile.read(size)))
 
@@ -127,6 +127,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == 'GET' and path == '/api/reminders/tree':
             return self.server.tree(query.get('include_completed', ['true'])[0] != 'false',
                                     query.get('group', [None])[0])
+        if self.command == 'POST' and path == '/api/reminders/native':
+            body = self.body(12 * 1024 * 1024)
+            action = body.get('action')
+            if action not in ('read', 'image', 'addImage', 'removeImage', 'parent', 'move'):
+                raise ConnectorError(400, '未知的原生事项操作')
+            payload = {'op': 'native-items', 'input': body}
+            if action in ('read', 'image'):
+                return self.server.native.request(payload)
+            with self.server.serial:
+                return self.server.native.request(payload)
         with self.server.serial:
             if self.command == 'POST' and path == '/api/reminders/sync':
                 body = self.body()

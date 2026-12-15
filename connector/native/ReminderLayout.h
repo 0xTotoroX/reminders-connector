@@ -19,3 +19,6 @@ NSArray<NSDictionary *> *_Nullable VolairReadEditLists(NSArray<NSString *> *_Non
 // Performs one checked group/list/section change. Returns a display-safe error or nil after saving.
 NSString *_Nullable VolairEditReminderHierarchy(NSDictionary<NSString *, id> *_Nonnull request,
                                                NSInteger *_Nonnull status);
+
+// Optional native task metadata and checked operations, independent of ordinary EventKit requests.
+NSDictionary<NSString *, id> *_Nonnull ConnectorNativeItems(NSDictionary<NSString *, id> *_Nonnull request);

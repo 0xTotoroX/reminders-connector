@@ -358,3 +358,5 @@ NSString *VolairEditReminderHierarchy(NSDictionary<NSString *, id> *request, NSI
         return *status == 503 ? @"保存结果尚未确认，请刷新" : @"系统暂不支持此层级操作";
     }
 }
+
+#include "ReminderItems.inc"

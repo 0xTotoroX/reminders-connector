@@ -259,5 +259,31 @@ class ConnectorTests(ConnectorFixture, unittest.TestCase):
         self.assertNotIn('empty_group_ids', self.request('tree?group=Empty')[1])
 
 
+class NativeTaskTests(ConnectorFixture, unittest.TestCase):
+    def test_native_route_requires_auth_and_cannot_dispatch_store_commands(self):
+        metadata = {'action': 'read', 'listIds': [LIST]}
+        self.assertEqual(self.request('native', metadata, token='bad')[0], 401)
+        self.assertEqual(self.request('native', {'action': 'remove'})[0], 400)
+        fake = Mock(return_value={'lists': {LIST.lower(): {'order': []}}})
+        self.server.native.request = fake
+        self.assertEqual(self.request('native', metadata)[0], 200)
+        fake.assert_called_once_with({'op': 'native-items', 'input': metadata})
+
+    def test_each_native_error_leaves_normal_tree_and_writes_available(self):
+        real = self.native.request
+        def dispatch(payload):
+            if payload['op'] == 'native-items':
+                raise ConnectorError(409, 'changed')
+            return real(payload)
+        self.native.request = dispatch
+        for action in ('parent', 'move', 'removeImage', 'addImage', 'image', 'read'):
+            with self.subTest(action=action):
+                self.assertEqual(self.request('native', {'action': action})[0], 409)
+                status, item = self.request('items', {'title': action, 'list_id': LIST, 'request_id': str(uuid.uuid4())})
+                self.assertEqual(status, 200)
+                self.assertEqual(self.request('items/' + item['id'], {'notes': 'safe'}, method='PATCH')[0], 200)
+                self.assertEqual(self.request('tree')[0], 200)
+
+
 if __name__ == '__main__':
     unittest.main()

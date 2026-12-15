@@ -4,6 +4,8 @@
 
 | 路径 | 职责 |
 | --- | --- |
+| `native/ReminderItems.inc` | 复用 ReminderLayout 的私有框架入口，独立投影图片、父子关系和顺序，核对原状态后保存并用新实例回读 |
+| `native/ReminderItemsTests.m`、`test_native_items.py` | 以替身对象验证各项私有接口缺失时的隔离，不访问用户数据 |
 | `native/Setup.swift`、`native/Store.swift` | 用户授权、原始事项身份、部分字段写入与系统回读 |
 | `native/ReminderLayout.h`、`native/ReminderLayout.m` | 在同一授权进程中读取 macOS 提供的实时 iCloud 群组、清单、分区名称与顺序 |
 | `server.py`、`backend.py` | 受配对保护的本机服务、写前核对、去重与数据投影 |
@@ -25,5 +27,7 @@ build 11 的 `editHierarchy` 在同一登录服务串行处理。原生助手写
 build 15 的 `pruneList` 需客户端提供完整的已完成事项 ID，原生助手核对列表内各事项及子事项仍为已完成，并确认成员集合相同。写入后回读列表身份，确认已删除才返回回执。
 
 build 16 的 `createGroup` 使用参考列表定位可写 iCloud 账户，预留群组 UUID 并按原请求 ID 恢复回执。`deleteGroup` 先确认目标与参考列表属于同一账户，再沿用空群组删除及回读。
+
+build 18 的独立请求沿用配对和系统授权。原生助手只接受 EventKit 复核过的事项与列表，读取不占用基础写队列，版本不符时不提交。参见[原生事项接入](../NATIVE-TASKS.md)。
 
 实时排序使用系统回读的列表和事项标识。系统未提供排序时保留原层级回退。独立或随包的连接器由用户点「连接」后，以独立签名身份请求提醒事项权限并安装后台。安装窗口可请求单独授权分区读取助手，只读范围为提醒事项的 Stores 目录。只读书签保存在该助手的本机沙盒，后台重启后可重新打开。取消或权限失效时仍可读写待办，并按实际读取结果标注分区归属是否实时。
